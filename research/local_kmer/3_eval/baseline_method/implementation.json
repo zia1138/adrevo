@@ -1,0 +1,4 @@
+{
+  "build": ["c++", "-O3", "-std=c++17", "-DNDEBUG", "{impl}/main.cpp", "-o", "{build_dir}/selector"],
+  "run": ["{build_dir}/selector", "--input", "{input}", "--output", "{output}", "--config", "{impl}/config.json"]
+}
