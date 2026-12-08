@@ -6,8 +6,8 @@ Build the Dockerfile on Modal once:
 Submit the download and simulation job to Modal:
     python modal_strobealign_dl.py
 
-The workflow runs in /workspace on local SSD. After success, the genomes and
-datasets are published together under /strobealign-data/inputs.
+The workflow runs in /workspace/strobealign-evaluation on local SSD. After
+success, genomes and datasets are published under /strobealign-data/inputs.
 """
 
 import shutil
@@ -17,11 +17,11 @@ from tempfile import TemporaryDirectory
 
 import modal
 
-from modal_strobealign_build import IMAGE_NAME
+from modal_strobealign_build import IMAGE_NAME, WORKSPACE
 
 
 SNAKEMAKE_COMMAND = ["pixi", "run", "snakemake", "--cores=all"]
-WORKSPACE = Path("/workspace")
+CHECKOUT = Path(WORKSPACE)
 DATA_ROOT = Path("/strobealign-data")
 VOLUME_NAME = "strobealign-data"
 
@@ -34,8 +34,8 @@ volume = modal.Volume.from_name(VOLUME_NAME, version=2, create_if_missing=True)
 @app.function(
     image=image,
     volumes={str(DATA_ROOT): volume},
-    cpu=4,
-    memory=32 * 1024,
+    cpu=16.125,
+    memory=64 * 1024,
     timeout=24 * 60 * 60,
     serialized=True,
     include_source=False,
@@ -49,7 +49,7 @@ def dl() -> None:
 
     subprocess.run(
         SNAKEMAKE_COMMAND,
-        cwd=WORKSPACE,
+        cwd=CHECKOUT,
         check=True,
     )
 
@@ -58,7 +58,7 @@ def dl() -> None:
     with TemporaryDirectory(prefix=".inputs-", dir=DATA_ROOT) as temp_dir:
         staging = Path(temp_dir)
         for name in ("genomes", "datasets"):
-            shutil.copytree(WORKSPACE / name, staging / name, symlinks=True)
+            shutil.copytree(CHECKOUT / name, staging / name, symlinks=True)
         staging.rename(inputs)
     volume.commit()
     print(f"Published genomes and datasets to {inputs}.")
