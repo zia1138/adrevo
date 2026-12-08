@@ -1,0 +1,45 @@
+[workspace]
+name = "strobealign-evaluation"
+channels = ["conda-forge", "bioconda"]
+platforms = ["linux-64", "osx-arm64"]
+
+[dependencies]
+# Keep the scheduling behavior used for the benchmark measurements.
+snakemake-minimal = "==9.9.0"
+python = "3.13.*"
+biopython = "1.86.*"
+dnaio = "*"
+matplotlib-base = "*"
+numpy = "*"
+pandas = "*"
+pyfaidx = "0.9.0.3.*"
+pysam = "0.23.*"
+pyyaml = "*"
+scipy = "*"
+seaborn = "0.13.2.*"
+xopen = "*"
+bwa = "0.7.19.*"
+minimap2 = "2.30.*"
+samtools = "1.22.*"
+x-mapper = "1.2.0.*"
+pbsim3 = "3.0.5.*"
+ncbi-genome-download = "*"
+isa-l = "*"
+cmake = "4.2.*"
+cxx-compiler = "1.11.0.*"
+make = "*"
+pkg-config = "*"
+rust = "*"
+zlib = "*"
+git = "*"
+curl = "*"
+gzip = "*"
+time = "*"
+unzip = "*"
+wget = "*"
+
+[target.linux-64.dependencies]
+# CCS 6.4.0 is available for x86-64 Linux only.
+pbccs = "6.4.0.*"
+snakemake-executor-plugin-slurm = "*"
+
