@@ -20,7 +20,7 @@ import modal
 from modal_strobealign_build import IMAGE_NAME, WORKSPACE
 
 
-SNAKEMAKE_COMMAND = ["pixi", "run", "snakemake", "--cores=all"]
+SNAKEMAKE_COMMAND = ["pixi", "run", "snakemake", "--cores=15"]
 CHECKOUT = Path(WORKSPACE)
 DATA_ROOT = Path("/strobealign-data")
 VOLUME_NAME = "strobealign-data"
@@ -35,7 +35,7 @@ volume = modal.Volume.from_name(VOLUME_NAME, version=2, create_if_missing=True)
     image=image,
     volumes={str(DATA_ROOT): volume},
     cpu=16.125,
-    memory=64 * 1024,
+    memory=128 * 1024,
     timeout=24 * 60 * 60,
     serialized=True,
     include_source=False,
