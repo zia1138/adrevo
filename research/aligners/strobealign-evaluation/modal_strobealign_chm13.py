@@ -1,7 +1,8 @@
 """Run the CHM13 MCS benchmark with `python modal_strobealign_chm13.py`.
 
-Each read length runs in its own container. Use `--dry-run` to check the
-Snakemake job plans against the saved inputs.
+Each read length and dataset pair runs in its own container with both
+single-end and paired-end evaluation. Use `--dry-run` to check the Snakemake
+job plans against the saved inputs.
 """
 
 import argparse
@@ -24,7 +25,10 @@ app = modal.App("strobealign-mcs-chm13")
 CHECKOUT = Path(WORKSPACE)
 CONFIG = "chm13.yaml"
 CORES = 16
-SHARDS = ((500,), (300,), (200,), (150,), (100,), (75,), (50,))
+READ_LENGTHS = (500, 300, 200, 150, 100, 75, 50)
+DATASETS = ("sim0", "sim4", "sim6")
+ENDS = ("se", "pe")
+SHARDS = tuple(product(READ_LENGTHS, DATASETS))
 PIXI = ("pixi", "run", "--as-is")
 
 
@@ -32,13 +36,13 @@ PIXI = ("pixi", "run", "--as-is")
     image=image,
     volumes={str(DATA_ROOT): volume},
     cpu=CORES,
-    memory=64 * 1024,
+    memory=32 * 1024,
     timeout=24 * 60 * 60,
     single_use_containers=True,
     serialized=True,
     include_source=False,
 )
-def chm13(run_id: str, shard: int, lengths: tuple[int, ...], dry_run: bool = False) -> None:
+def chm13(run_id: str, length: int, dataset: str, dry_run: bool = False) -> None:
     inputs = DATA_ROOT / "inputs"
     mcs = CHECKOUT / "mcs"
     if not all((inputs / name).is_dir() for name in ("genomes", "datasets")):
@@ -55,10 +59,13 @@ def chm13(run_id: str, shard: int, lengths: tuple[int, ...], dry_run: bool = Fal
             cwd=mcs,
         )
     )
-    if sorted(config["read-lengths"]) != sorted(length for group in SHARDS for length in group):
-        raise ValueError(f"Update SHARDS to cover each read length in {CONFIG} exactly once.")
+    if sorted(config["read-lengths"]) != sorted(READ_LENGTHS) or sorted(config["datasets"]) != sorted(DATASETS):
+        raise ValueError(f"Update READ_LENGTHS and DATASETS to match {CONFIG}.")
+    if set(config.get("ends", ENDS)) != set(ENDS):
+        raise ValueError(f"Expected single-end and paired-end evaluation in {CONFIG}.")
     override = mcs / "chm13-shard.yaml"
-    override.write_text(json.dumps({"read-lengths": list(lengths)}))
+    override.write_text(json.dumps({"read-lengths": [length], "datasets": [dataset]}))
+    print(f"Running CHM13 {dataset}, {length} bp, with both end types.")
 
     if dry_run:
         # A dry run only needs to see the input paths. Avoid copying large reads.
@@ -69,7 +76,6 @@ def chm13(run_id: str, shard: int, lengths: tuple[int, ...], dry_run: bool = Fal
             reference = Path("genomes") / f"{genome}.fa"
             (CHECKOUT / reference).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(inputs / reference, CHECKOUT / reference)
-        for dataset, genome, length in product(config["datasets"], config["genomes"], lengths):
             library = Path("datasets") / dataset / f"{genome}-{length}"
             shutil.copytree(inputs / library, CHECKOUT / library)
 
@@ -83,7 +89,7 @@ def chm13(run_id: str, shard: int, lengths: tuple[int, ...], dry_run: bool = Fal
     if not dry_run:
         shards = DATA_ROOT / "results" / "chm13-shards" / run_id
         shards.mkdir(parents=True, exist_ok=True)
-        destination = shards / f"{shard}.csv"
+        destination = shards / f"{length}-{dataset}.csv"
         shutil.copy2(mcs / "result.csv", destination)
         volume.commit()
         print(f"Saved {destination}")
@@ -104,7 +110,8 @@ def merge_results(run_id: str) -> None:
         with merged.open("w", newline="") as output:
             writer = csv.writer(output)
             header = None
-            for shard, lengths in enumerate(SHARDS, start=1):
+            for length, dataset in SHARDS:
+                shard = f"{length}-{dataset}"
                 with (shards / f"{shard}.csv").open(newline="") as source:
                     reader = csv.reader(source)
                     columns = next(reader)
@@ -114,15 +121,16 @@ def merge_results(run_id: str) -> None:
                     if columns != header:
                         raise ValueError(f"Shard {shard} has an unexpected CSV header.")
                     length_column = header.index("read_length")
-                    seen_lengths = set()
+                    dataset_column = header.index("dataset")
+                    ends_column = header.index("ends")
+                    seen_ends = set()
                     for row in reader:
-                        length = int(row[length_column])
-                        if length not in lengths:
-                            raise ValueError(f"Shard {shard} contains an unexpected read length: {length}")
-                        seen_lengths.add(length)
+                        if int(row[length_column]) != length or row[dataset_column] != dataset:
+                            raise ValueError(f"Shard {shard} contains an unexpected read length or dataset.")
+                        seen_ends.add(row[ends_column])
                         writer.writerow(row)
-                    if seen_lengths != set(lengths):
-                        raise ValueError(f"Shard {shard} is missing results for some read lengths.")
+                    if seen_ends != set(ENDS):
+                        raise ValueError(f"Shard {shard} must contain single-end and paired-end results.")
         merged.replace(results / merged.name)
     volume.commit()
     print(f"Saved {results / 'chm13.csv'}")
@@ -132,11 +140,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Check the job plan without running it.")
     args = parser.parse_args()
-    with modal.enable_output(), app.run():
+    #with modal.enable_output(), app.run():
+    with app.run():
         run_id = uuid4().hex
         calls = [
-            chm13.spawn(run_id, shard, lengths, dry_run=args.dry_run)
-            for shard, lengths in enumerate(SHARDS, start=1)
+            chm13.spawn(run_id, length, dataset, dry_run=args.dry_run)
+            for length, dataset in SHARDS
         ]
         for call in calls:
             call.get()
