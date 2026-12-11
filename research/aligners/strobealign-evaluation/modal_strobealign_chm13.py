@@ -1,15 +1,18 @@
 """Run the CHM13 MCS benchmark with `python modal_strobealign_chm13.py`.
 
-Use `--dry-run` to check the Snakemake job plan against the saved inputs.
+Each read length runs in its own container. Use `--dry-run` to check the
+Snakemake job plans against the saved inputs.
 """
 
 import argparse
+import csv
 import json
 import shutil
 import subprocess
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import modal
 
@@ -20,7 +23,8 @@ from modal_strobealign_dl import DATA_ROOT, image, volume
 app = modal.App("strobealign-mcs-chm13")
 CHECKOUT = Path(WORKSPACE)
 CONFIG = "chm13.yaml"
-CORES = 8
+CORES = 16
+SHARDS = ((500,), (300,), (200,), (150,), (100,), (75,), (50,))
 PIXI = ("pixi", "run", "--as-is")
 
 
@@ -30,57 +34,98 @@ PIXI = ("pixi", "run", "--as-is")
     cpu=CORES,
     memory=64 * 1024,
     timeout=24 * 60 * 60,
+    single_use_containers=True,
     serialized=True,
     include_source=False,
 )
-def chm13(dry_run: bool = False) -> None:
+def chm13(run_id: str, shard: int, lengths: tuple[int, ...], dry_run: bool = False) -> None:
     inputs = DATA_ROOT / "inputs"
     mcs = CHECKOUT / "mcs"
     if not all((inputs / name).is_dir() for name in ("genomes", "datasets")):
         raise FileNotFoundError(f"Expected genomes/ and datasets/ under {inputs}.")
+
+    config = json.loads(
+        subprocess.check_output(
+            [
+                *PIXI, "python", "-c",
+                "import json, sys, yaml; from pathlib import Path; "
+                "print(json.dumps(yaml.safe_load(Path(sys.argv[1]).read_text())))",
+                CONFIG,
+            ],
+            cwd=mcs,
+        )
+    )
+    if sorted(config["read-lengths"]) != sorted(length for group in SHARDS for length in group):
+        raise ValueError(f"Update SHARDS to cover each read length in {CONFIG} exactly once.")
+    override = mcs / "chm13-shard.yaml"
+    override.write_text(json.dumps({"read-lengths": list(lengths)}))
 
     if dry_run:
         # A dry run only needs to see the input paths. Avoid copying large reads.
         for name in ("genomes", "datasets"):
             (CHECKOUT / name).symlink_to(inputs / name, target_is_directory=True)
     else:
-        # Use the same YAML as Snakemake to select only this experiment's inputs.
-        config = json.loads(
-            subprocess.check_output(
-                [
-                    *PIXI, "python", "-c",
-                    "import json, sys, yaml; from pathlib import Path; "
-                    "print(json.dumps(yaml.safe_load(Path(sys.argv[1]).read_text())))",
-                    CONFIG,
-                ],
-                cwd=mcs,
-            )
-        )
         for genome in config["genomes"]:
             reference = Path("genomes") / f"{genome}.fa"
             (CHECKOUT / reference).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(inputs / reference, CHECKOUT / reference)
-        for dataset, genome, length in product(
-            config["datasets"], config["genomes"], config["read-lengths"]
-        ):
+        for dataset, genome, length in product(config["datasets"], config["genomes"], lengths):
             library = Path("datasets") / dataset / f"{genome}-{length}"
             shutil.copytree(inputs / library, CHECKOUT / library)
 
-    command = [*PIXI, "snakemake", "--cores", str(CORES), "--printshellcmds"]
+    command = [*PIXI, "snakemake", f"--cores={CORES}", "--printshellcmds"]
     if dry_run:
         command.append("--dry-run")
-    subprocess.run([*command, "--configfile", CONFIG, "--", "result.csv"], cwd=mcs, check=True)
+    subprocess.run(
+        [*command, "--configfile", CONFIG, override.name, "--", "result.csv"], cwd=mcs, check=True
+    )
 
     if not dry_run:
-        results = DATA_ROOT / "results"
-        results.mkdir(exist_ok=True)
-        # Publish only after Snakemake and the copy both succeed.
-        with TemporaryDirectory(dir=results) as staging:
-            csv = Path(staging) / "chm13.csv"
-            shutil.copy2(mcs / "result.csv", csv)
-            csv.replace(results / csv.name)
+        shards = DATA_ROOT / "results" / "chm13-shards" / run_id
+        shards.mkdir(parents=True, exist_ok=True)
+        destination = shards / f"{shard}.csv"
+        shutil.copy2(mcs / "result.csv", destination)
         volume.commit()
-        print(f"Saved {results / 'chm13.csv'}")
+        print(f"Saved {destination}")
+
+
+@app.function(
+    image=image,
+    volumes={str(DATA_ROOT): volume},
+    serialized=True,
+    include_source=False,
+)
+def merge_results(run_id: str) -> None:
+    volume.reload()
+    results = DATA_ROOT / "results"
+    shards = results / "chm13-shards" / run_id
+    with TemporaryDirectory(dir=results) as staging:
+        merged = Path(staging) / "chm13.csv"
+        with merged.open("w", newline="") as output:
+            writer = csv.writer(output)
+            header = None
+            for shard, lengths in enumerate(SHARDS, start=1):
+                with (shards / f"{shard}.csv").open(newline="") as source:
+                    reader = csv.reader(source)
+                    columns = next(reader)
+                    if header is None:
+                        header = columns
+                        writer.writerow(header)
+                    if columns != header:
+                        raise ValueError(f"Shard {shard} has an unexpected CSV header.")
+                    length_column = header.index("read_length")
+                    seen_lengths = set()
+                    for row in reader:
+                        length = int(row[length_column])
+                        if length not in lengths:
+                            raise ValueError(f"Shard {shard} contains an unexpected read length: {length}")
+                        seen_lengths.add(length)
+                        writer.writerow(row)
+                    if seen_lengths != set(lengths):
+                        raise ValueError(f"Shard {shard} is missing results for some read lengths.")
+        merged.replace(results / merged.name)
+    volume.commit()
+    print(f"Saved {results / 'chm13.csv'}")
 
 
 if __name__ == "__main__":
@@ -88,4 +133,12 @@ if __name__ == "__main__":
     parser.add_argument("--dry-run", action="store_true", help="Check the job plan without running it.")
     args = parser.parse_args()
     with modal.enable_output(), app.run():
-        chm13.remote(dry_run=args.dry_run)
+        run_id = uuid4().hex
+        calls = [
+            chm13.spawn(run_id, shard, lengths, dry_run=args.dry_run)
+            for shard, lengths in enumerate(SHARDS, start=1)
+        ]
+        for call in calls:
+            call.get()
+        if not args.dry_run:
+            merge_results.remote(run_id)
