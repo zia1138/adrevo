@@ -1,0 +1,16 @@
+#!/bin/bash
+set -euo pipefail
+
+chown root:root /tests /logs/verifier
+chmod 755 /tests /logs/verifier
+rm -f -- /logs/verifier/reward.txt /logs/verifier/reward.json
+
+scratch=$(mktemp -d)
+chown agent:agent "$scratch"
+runuser -u agent -- cp /app/main.py /app/pyproject.toml "$scratch/"
+(cd "$scratch" && runuser -u agent -- uv run python main.py) || exit 0
+runuser -u agent -- head -c 65536 "$scratch/circle_packing.json" > circle_packing.json || exit 0
+
+uv run evaluate.py
+uv run python -c 'import json; print(json.load(open("results.json"))["combined_score"])' > /logs/verifier/reward.txt
+
