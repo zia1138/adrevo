@@ -1,288 +1,65 @@
-import io
-import json
-import logging
-import os
-import re
-import zipfile
+"""Move task inputs and trial history between Ray nodes as separate ZIPs.
+
+A task ZIP is the input to a future Harbor run. A trial ZIP is a record
+of a run that already happened. Keeping them separate prevents a child
+from inheriting all of its ancestors' logs and intermediate edits.
+"""
+
+from io import BytesIO
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
-logger = logging.getLogger(__name__)
-
-
-PARENT_RUN_ARTIFACTS_TO_OMIT = frozenset({
-    "job_log.err",
-    "job_log.out",
-    "results.json",
-    "returncode.json",
-})
-
-DEFAULT_ZIP_EXCLUDE_DIRS = ("__pycache__",)
-
-_CODE_FENCE_LINE_RE = re.compile(r"^[ \t]*```(?P<info>[^\n`]*)[ \t]*$")
-_CODE_FENCE_CLOSE_RE = re.compile(r"^[ \t]*```[ \t]*$")
+from adrevo.config import JobSpec
 
 
-def zip_dir_to_bytes(
-    dir_path: str | Path,
-    exclude_dirs: tuple = DEFAULT_ZIP_EXCLUDE_DIRS,
-) -> bytes:
-    """Compresses a directory into an in-memory zip archive.
+def zip_trial(job_dir: Path) -> bytes:
+    """Ship logs, trajectories, workspace revisions and artifacts back to the driver.
 
-    Args:
-        dir_path: Root directory to zip.
-        exclude_dirs: Relative directory paths to exclude in addition to the
-            default directory-name exclusions (currently ("__pycache__",)).
+    Keep this out of the next task's build context. The job directory may also
+    contain agent-created links or special files, which we never follow.
     """
-    dir_path = Path(dir_path)
-    exclude_names = set(DEFAULT_ZIP_EXCLUDE_DIRS)
-    exclude_abs = {str((dir_path / d).resolve()) for d in exclude_dirs}
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, dirs, files in os.walk(dir_path):
-            # Skip hidden directories and excluded data directories.
-            dirs[:] = [
-                d
-                for d in dirs
-                if not d.startswith(".")
-                and d not in exclude_names
-                and str(Path(root, d).resolve()) not in exclude_abs
-            ]
-            for file in files:
-                if file.startswith("."):
-                    continue
-                file_path = os.path.join(root, file)
-                arcname = os.path.relpath(file_path, dir_path)
-                zf.write(file_path, arcname)
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        for path in sorted(job_dir.rglob("*")):
+            if not path.is_symlink() and path.is_file():
+                archive.write(path, path.relative_to(job_dir))
     return buffer.getvalue()
 
 
-def extract_file_to_string(zip_bytes: bytes, filename: str) -> str:
-    """Extracts a single file from an in-memory zip archive as a UTF-8 string."""
-    buffer = io.BytesIO(zip_bytes)
-    with zipfile.ZipFile(buffer, "r") as zf:
-        return zf.read(filename).decode("utf-8")
+def zip_task(task_dir: Path, ladder: tuple[JobSpec, ...]) -> bytes:
+    """Package the seed or a verified child as a self-contained Harbor task.
 
-
-def extract_bytes_to_dir(
-    zip_bytes: bytes,
-    extract_to: str | Path,
-    files_to_omit: frozenset = frozenset(),
-    files_to_extract: frozenset | None = None,
-) -> None:
-    """Extract an in-memory zip archive, optionally selecting specific files."""
-    buffer = io.BytesIO(zip_bytes)
-    extract_root = Path(extract_to)
-    with zipfile.ZipFile(buffer, "r") as zf:
-        for member in zf.infolist():
-            member_path = Path(member.filename)
-            if member_path.name in files_to_omit:
-                continue
-            if files_to_extract is not None and member.filename not in files_to_extract:
-                continue
-            zf.extract(member, extract_root)
-
-
-def read_last_line(filepath: str | Path) -> str:
-    with open(filepath, "r", encoding="utf-8") as f:
-        return f.readlines()[-1].rstrip("\n")
-
-
-def extract_parent_bytes_to_dir(zip_bytes: bytes, extract_to: str | Path) -> None:
-    """Extract a parent program zip while omitting prior run artifacts."""
-    buffer = io.BytesIO(zip_bytes)
-    extract_root = Path(extract_to)
-    with zipfile.ZipFile(buffer, "r") as zf:
-        for member in zf.infolist():
-            member_path = Path(member.filename)
-            if member_path.name in PARENT_RUN_ARTIFACTS_TO_OMIT:
-                continue
-
-            zf.extract(member, extract_root)
-
-
-def parse_results_from_zip(zip_bytes: bytes) -> dict:
-    """Parses returncode, results.json, and logs directly from an in-memory zip archive.
-
-    Returns a flat dict with keys: returncode, correct, error, combined_score,
-    any other metrics from results.json, stdout_log, stderr_log.
+    Keep every referenced YAML under its original name. A later claim starts
+    at rank zero even when a more expensive job produced the parent. The
+    driver sends the ladder order and lease limits separately via Ray.
     """
-    loaded_results: dict = {"returncode": None, "correct": False, "error": None}
-    buffer = io.BytesIO(zip_bytes)
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as archive:
+        for job in ladder:
+            archive.write(task_dir / job.job_file, job.job_file)
+        for name in ("task.toml", "instruction.md"):
+            archive.write(task_dir / name, name)
 
-    with zipfile.ZipFile(buffer, "r") as zf:
-        namelist = zf.namelist()
-
-        if "returncode.json" in namelist:
-            try:
-                returncode_results = json.loads(
-                    zf.read("returncode.json").decode("utf-8")
-                )
-                loaded_results.update(returncode_results)
-            except json.JSONDecodeError:
-                logger.warning("Could not decode JSON from returncode.json in zip.")
-
-        if "results.json" in namelist:
-            try:
-                loaded_results.update(json.loads(zf.read("results.json").decode("utf-8")))
-            except json.JSONDecodeError:
-                logger.warning("Could not decode JSON from results.json in zip.")
-
-        loaded_results["stdout_log"] = (
-            zf.read("job_log.out").decode("utf-8") if "job_log.out" in namelist else ""
-        )
-        loaded_results["stderr_log"] = (
-            zf.read("job_log.err").decode("utf-8") if "job_log.err" in namelist else ""
-        )
-
-    return loaded_results
+        # Include only the Harbor task directories. A project can also contain
+        # previous jobs and results that should stay on the driver's machine.
+        for folder in ("environment", "tests", "solution"):
+            for path in sorted((task_dir / folder).rglob("*")):
+                relative = path.relative_to(task_dir)
+                if {".venv", "__pycache__", ".git"} & set(relative.parts):
+                    continue
+                if path.is_symlink():
+                    raise ValueError(f"Expected a regular task file: {relative}")
+                if path.is_file():
+                    archive.write(path, relative)
+    return buffer.getvalue()
 
 
-def extract_last_code_fence(text: str) -> str:
-    """
-    Extract the code from the last triple-backtick fenced block in ``text``.
-
-    Supports fences with optional info strings like `````python`````.
-    Raises ``ValueError`` when no complete fenced block is present.
-    """
-    if not text:
-        raise ValueError("No text provided.")
-
-    lines = text.splitlines(keepends=True)
-    in_fence = False
-    fence_start_line = 0
-    last_block: str | None = None
-
-    for idx, line in enumerate(lines):
-        if not in_fence:
-            if _CODE_FENCE_LINE_RE.match(line.rstrip("\r\n")):
-                in_fence = True
-                fence_start_line = idx + 1
-            continue
-
-        if _CODE_FENCE_CLOSE_RE.match(line.rstrip("\r\n")):
-            last_block = "".join(lines[fence_start_line:idx])
-            in_fence = False
-
-    if last_block is None:
-        raise ValueError("No complete triple-backtick code fence found.")
-
-    return last_block
-
-def extract_last_code_fence_for_language(text: str, language: str) -> str:
-    """
-    Extract the code from the last triple-backtick fenced block in ``text``
-    whose info string starts with ``language``.
-
-    Examples of matching fences include `````python````` and
-    `````python linenums`````.
-    Raises ``ValueError`` when no matching complete fenced block is present.
-    """
-    if not text:
-        raise ValueError("No text provided.")
-
-    language = language.strip()
-    if not language:
-        raise ValueError("No language provided.")
-
-    lines = text.splitlines(keepends=True)
-    in_fence = False
-    fence_start_line = 0
-    current_matches_language = False
-    last_block: str | None = None
-
-    for idx, line in enumerate(lines):
-        stripped = line.rstrip("\r\n")
-        if not in_fence:
-            match = _CODE_FENCE_LINE_RE.match(stripped)
-            if match:
-                in_fence = True
-                fence_start_line = idx + 1
-                info = match.group("info").strip()
-                current_matches_language = (
-                    info == language or info.startswith(f"{language} ")
-                )
-            continue
-
-        if _CODE_FENCE_CLOSE_RE.match(stripped):
-            if current_matches_language:
-                last_block = "".join(lines[fence_start_line:idx])
-            in_fence = False
-            current_matches_language = False
-
-    if last_block is None:
-        raise ValueError(
-            f"No complete triple-backtick code fence found for language '{language}'."
-        )
-
-    return last_block
-
-
-def extract_file_replacements(
-    text: str,
-    expected_languages: dict[str, str],
-) -> dict[str, str]:
-    """Extract complete file replacements from a structured LLM response.
-
-    Each replacement must use the following format, where ``path`` is an
-    allowed file path and the fence info string exactly matches the language
-    configured for that path::
-
-        ### path/to/file
-        ```language
-        complete replacement contents
-        ```
-
-    Text outside replacement sections is ignored.  A response must contain at
-    least one replacement, and each path may appear at most once.
-    """
-    if not text:
-        raise ValueError("No text provided.")
-    if not expected_languages:
-        raise ValueError("No evolvable files are configured.")
-
-    replacements: dict[str, str] = {}
-    lines = text.splitlines(keepends=True)
-    index = 0
-
-    while index < len(lines):
-        header_match = re.match(r"^[ \t]*###\s+(?P<path>\S(?:.*\S)?)[ \t]*$", lines[index].rstrip("\r\n"))
-        if header_match is None:
-            index += 1
-            continue
-
-        file_path = header_match.group("path")
-        if file_path not in expected_languages:
-            raise ValueError(f"Unexpected file replacement path: {file_path}")
-        if file_path in replacements:
-            raise ValueError(f"Duplicate file replacement path: {file_path}")
-
-        index += 1
-        if index >= len(lines):
-            raise ValueError(f"Missing code fence for replacement: {file_path}")
-        opening_fence = _CODE_FENCE_LINE_RE.match(lines[index].rstrip("\r\n"))
-        if opening_fence is None:
-            raise ValueError(f"Missing code fence for replacement: {file_path}")
-
-        language = opening_fence.group("info").strip()
-        expected_language = expected_languages[file_path]
-        if language != expected_language:
-            raise ValueError(
-                f"Replacement for {file_path} must use ```{expected_language}``` "
-                f"but used ```{language}```."
-            )
-
-        index += 1
-        contents: list[str] = []
-        while index < len(lines):
-            if _CODE_FENCE_CLOSE_RE.match(lines[index].rstrip("\r\n")):
-                replacements[file_path] = "".join(contents)
-                index += 1
-                break
-            contents.append(lines[index])
-            index += 1
-        else:
-            raise ValueError(f"Unclosed code fence for replacement: {file_path}")
-
-    if not replacements:
-        raise ValueError("No structured file replacements found.")
-    return replacements
+def unpack_task(task_zip: bytes, task_dir: Path) -> None:
+    """Unpack a ZIP created by zip_task, restoring executable scripts."""
+    with ZipFile(BytesIO(task_zip)) as archive:
+        for member in archive.infolist():
+            path = Path(archive.extract(member, task_dir))
+            # ZipFile.extract drops Unix execute permissions. Recover them
+            # from the stored mode so scripts such as tests/test.sh can run.
+            if (member.external_attr >> 16) & 0o111:
+                path.chmod(0o755)

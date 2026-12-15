@@ -1,333 +1,167 @@
-from dataclasses import dataclass
+"""Read the two pieces of configuration used by an evolution run.
+
+The project's get_adrevo_config() selects an ordered ladder of Harbor jobs.
+Each YAML file describes one independent attempt. Adrevo controls when to
+try each job and how many Ray workers can use it simultaneously.
+"""
+
 import math
+import random
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
-from pydantic_ai.models import Model
-from pydantic_ai.settings import ModelSettings
+
+from harbor.cli.config_sources import load_config_source
+from harbor.models.job.config import JobConfig
 
 
 @dataclass(frozen=True)
-class ModelSpec:
-    """
-    Specification for a model used in the evolution process.
+class JobSpec:
+    """One escalation rank. The filename also identifies its shared lease queue.
 
-    Attributes:
-        model_id: Unique identifier for the model.
-        model: The model instance (e.g., a fully configured Pydantic AI model https://pydantic.dev/docs/ai/models/overview).
-        settings: Settings for the model (e.g., reasoning effort, service tier https://pydantic.dev/docs/ai/models/overview).
-        input_token_cost: Cost per 1M input tokens for the model.
-        output_token_cost: Cost per 1M output tokens for the model.
-        max_concurrent_leases: Maximum number of concurrent workers that can use the model.
-        max_model_turns: Maximum number of turns the model can take in a multi-turn interaction.
+    Two files can use the same model with different time budgets. Each gets
+    its own limit across Ray workers, independent of Harbor's job-local limits.
     """
-    model_id: str
-    model: Model
-    settings: ModelSettings
-    input_token_cost: float = 0.0  # per 1M tokens
-    output_token_cost: float = 0.0  # per 1M tokens
+
+    job_file: str
     max_concurrent_leases: int = 1000
-    max_model_turns: int = 8
-
-
-@dataclass(frozen=True)
-class AdrevoFile:
-    """A project file included as evolvable code or fixed prompt context.
-
-    Attributes:
-        file: Project-relative path to the file.
-        lang_identifier: Markdown code-fence language used when prompting for
-            this file, such as ```python```, ```toml```, or ```go```.
-    """
-
-    file: str
-    lang_identifier: str
-
-
-# Backward compatibility for existing project configurations.
-EvolvableFile = AdrevoFile
 
 
 @dataclass(frozen=True)
 class AdrevoConfig:
-    """
-    Configuration for adrevo run.
+    """Control the search across all Ray workers.
 
-    Attributes:
-        build_evo_models: Callable that returns a list of ModelSpec objects, see config.py for examples.
-        task_sys_msg: Optional system message for the task.
-        num_agent_workers: Number of agent workers to use.
-        max_generations: Maximum number of program generations to evolve.
-        evolvable_files: Candidate-owned files Adrevo may edit. Each file has
-            its own language identifier for LLM code blocks.
-        fixed_files: Project files relevant to the candidate files, shown in the
-            initial model prompt as read-only context. They cannot be modified.
-        evaluate_file: Name of the file to use for evaluation. Default is evaluate.py.
-        evo_dir: Project-relative implementation directory passed to the evaluator.
-            Default is evo.
-        project_archive_exclude_dirs: Project-relative directories omitted from
-            evaluation archives. Use this for externally managed data or caches.
-        evaluator_args: Additional command-line arguments appended after evo_dir
-            when invoking the evaluator's run command.
-        evaluator_timeout_sec: Maximum seconds for trusted evaluate.py to run.
-            Set to None to disable the timeout.
-        evaluator_termination_grace_sec: Seconds to wait after sending SIGTERM
-            to trusted evaluate.py before forcing termination.
-        use_probe: Whether to run diagnostic probing during the multi-turn loop.
-        dl_evostate_freq: Frequency (in seconds) to download evo state from workers and database.
-        model_wait_poll_sec: Frequency (in seconds) to poll for model availability (limited by leases).
-        code_update_failures_before_diagnostics: Number of consecutive code update failures before running diagnostics.
-        strategies: Tuple of strategy names to use for evolution.
-        pr_no_strategy: Probability of not using any strategy.
-        pr_strategies: Tuple of probabilities for each strategy in strategies.
-        max_cost: Maximum token cost allowed for evolution.
-        backtrack_steps: Number of ancestors to move upward on max-rank failure.
-        maximize_combined_score: Whether higher combined scores are better. Set
-            to False to minimize combined_score instead.
+    Generation zero scores the initial task with nop. Each subsequent
+    generation gives one worker a parent and up to one trial per job.
+    A strict improvement ends the generation early. A tie or regression at
+    the last job sends the search back along the global winner's ancestry.
     """
-    build_evo_models: Callable[[], list[ModelSpec]]
-    task_sys_msg: str =  ""
+
+    # List inexpensive attempts first. All files travel with every task ZIP.
+    job_ladder: tuple[JobSpec, ...] = (JobSpec("job.yaml"),)
     num_agent_workers: int = 4
-    max_generations: int = 500
-    evolvable_files: tuple[AdrevoFile, ...] = (
-        AdrevoFile(file="evo/main.py", lang_identifier="python"),
-        AdrevoFile(file="evo/pyproject.toml", lang_identifier="toml")
-    )
-    evaluate_file: str = "evaluate.py"
-    evo_dir: str = "evo"
-    project_archive_exclude_dirs: tuple[str, ...] = ()
-    evaluator_args: tuple[str, ...] = ()
-    evaluator_timeout_sec: int | None = 10 * 60
-    evaluator_termination_grace_sec: int = 30
-    use_probe: bool = True
-    dl_evostate_freq: float = 30
-    model_wait_poll_sec: float = 2.0
-    code_update_failures_before_diagnostics: int = 2
-    strategies: tuple = ()
-    pr_no_strategy: float = 1.0
-    pr_strategies: tuple = ()
-    max_cost: float = float('inf')  # limit token cost in evolution
-    backtrack_steps: int = 1
+    max_generations: int = 1  # Shared parent claims after nop, including stale claims.
+
+    # The same score direction applies to promotion and the agent's instructions.
     maximize_combined_score: bool = True
-    fixed_files: tuple[AdrevoFile, ...] = ()
+    backtrack_steps: int = 1  # Parent links to follow, stopping at the seed.
+
+    # Pair strategies[i] with pr_strategies[i]. Together with pr_no_strategy
+    # these probabilities must sum to one. The defaults always omit the hint.
+    strategies: tuple[str, ...] = ()
+    pr_strategies: tuple[float, ...] = ()
+    pr_no_strategy: float = 1.0
+
+    # Request Harbor's history of edits in addition to the final artifacts.
+    record_workspace: bool = True
+    dl_evostate_freq: float = 30.0  # Seconds between driver checkpoints.
+    # Workers use this interval both in the lease queue and while Harbor runs.
+    preempt_poll_sec: float = 1.0
+    # Allow Harbor this long to clean up after SIGTERM before sending SIGKILL.
+    evaluator_termination_grace_sec: float = 30.0
 
     def is_better_score(self, score: float, reference: float) -> bool:
-        """Return whether ``score`` improves on ``reference``."""
+        """Apply the same strict comparison to parent, branch and global scores."""
         if self.maximize_combined_score:
             return score > reference
         return score < reference
 
-    @property
-    def worst_score(self) -> float:
-        """Return the score sentinel that no valid score can improve on."""
-        return -float("inf") if self.maximize_combined_score else float("inf")
+    def sample_strategy(self) -> str | None:
+        """Choose one optional hint for all trials on this parent claim."""
+        return random.choices(
+            (None, *self.strategies), weights=(self.pr_no_strategy, *self.pr_strategies)
+        )[0]
 
-def validate_adrevo(cfg: AdrevoConfig) -> None:
-    """Validate the AdrevoConfig object."""
-    if not isinstance(cfg, AdrevoConfig):
-        raise TypeError(f"Expected AdrevoConfig, got {type(cfg).__name__}")
-    if not callable(cfg.build_evo_models):
-        raise ValueError("AdrevoConfig.build_evo_models must be callable")
-    _validate_model_specs(cfg.build_evo_models())
-    if not isinstance(cfg.task_sys_msg, str):
-        raise ValueError("AdrevoConfig.task_sys_msg must be a string")
-    if not _is_positive_int(cfg.num_agent_workers):
-        raise ValueError("AdrevoConfig.num_agent_workers must be an integer >= 1")
-    if not _is_positive_int(cfg.max_generations):
-        raise ValueError("AdrevoConfig.max_generations must be an integer >= 1")
-    if not _is_positive_int(cfg.backtrack_steps):
-        raise ValueError("AdrevoConfig.backtrack_steps must be an integer >= 1")
-    if not isinstance(cfg.maximize_combined_score, bool):
-        raise ValueError("AdrevoConfig.maximize_combined_score must be a boolean")
-    if not isinstance(cfg.use_probe, bool):
-        raise ValueError("AdrevoConfig.use_probe must be a boolean")
-    if not isinstance(cfg.evolvable_files, tuple) or not cfg.evolvable_files:
-        raise ValueError("AdrevoConfig.evolvable_files must be a non-empty tuple")
-    _validate_relative_path(cfg.evo_dir, "AdrevoConfig.evo_dir")
-    evo_dir = Path(cfg.evo_dir)
-    seen_evolvable_files: set[str] = set()
-    for index, evolvable_file in enumerate(cfg.evolvable_files):
-        field_name = f"AdrevoConfig.evolvable_files[{index}]"
-        if not isinstance(evolvable_file, AdrevoFile):
-            raise ValueError(f"{field_name} must be an AdrevoFile")
-        _validate_relative_path(evolvable_file.file, f"{field_name}.file")
-        if not Path(evolvable_file.file).is_relative_to(evo_dir):
-            raise ValueError(
-                f"{field_name}.file must be inside {cfg.evo_dir}/: "
-                f"{evolvable_file.file}"
-            )
+
+def validate_adrevo(config: AdrevoConfig) -> None:
+    """Reject invalid scheduler settings before launching the first trial."""
+    if not isinstance(config, AdrevoConfig):
+        raise TypeError("get_adrevo_config() must return an AdrevoConfig")
+    if not config.job_ladder:
+        raise ValueError("Provide at least one Harbor job in job_ladder")
+    seen = set()
+    for spec in config.job_ladder:
+        if not isinstance(spec, JobSpec):
+            raise TypeError("Each job_ladder entry must be a JobSpec")
+        name = spec.job_file
         if (
-            not isinstance(evolvable_file.lang_identifier, str)
-            or not evolvable_file.lang_identifier.strip()
+            not isinstance(name, str)
+            or Path(name).name != name
+            or Path(name).suffix.lower() not in {".yaml", ".yml"}
         ):
-            raise ValueError(f"{field_name}.lang_identifier must be a non-empty string")
-        if evolvable_file.file in seen_evolvable_files:
-            raise ValueError(f"Duplicate evolvable file: {evolvable_file.file}")
-        seen_evolvable_files.add(evolvable_file.file)
-    if not isinstance(cfg.fixed_files, tuple):
-        raise ValueError("AdrevoConfig.fixed_files must be a tuple")
-    seen_fixed_files: set[Path] = set()
-    for index, fixed_file in enumerate(cfg.fixed_files):
-        field_name = f"AdrevoConfig.fixed_files[{index}]"
-        if not isinstance(fixed_file, AdrevoFile):
-            raise ValueError(f"{field_name} must be an AdrevoFile")
-        _validate_relative_path(fixed_file.file, f"{field_name}.file")
-        if not isinstance(fixed_file.lang_identifier, str) or not fixed_file.lang_identifier.strip():
-            raise ValueError(f"{field_name}.lang_identifier must be a non-empty string")
-        path = Path(fixed_file.file)
-        if path in seen_fixed_files:
-            raise ValueError(f"Duplicate fixed file: {fixed_file.file}")
-        if path in {Path(file) for file in seen_evolvable_files}:
-            raise ValueError(f"File cannot be both fixed and evolvable: {fixed_file.file}")
-        seen_fixed_files.add(path)
-    _validate_relative_path(cfg.evaluate_file, "AdrevoConfig.evaluate_file")
-    if not isinstance(cfg.project_archive_exclude_dirs, tuple):
-        raise ValueError(
-            "AdrevoConfig.project_archive_exclude_dirs must be a tuple"
-        )
-    required_archive_paths = {
-        Path(cfg.evaluate_file),
-        Path(cfg.evo_dir),
-        Path("pyproject.toml"),
-    }
-    required_archive_paths.update(Path(item.file) for item in cfg.evolvable_files)
-    required_archive_paths.update(Path(item.file) for item in cfg.fixed_files)
-    seen_exclude_dirs: set[Path] = set()
-    for index, exclude_dir in enumerate(cfg.project_archive_exclude_dirs):
-        field_name = f"AdrevoConfig.project_archive_exclude_dirs[{index}]"
-        _validate_relative_path(exclude_dir, field_name)
-        exclude_path = Path(exclude_dir)
-        if exclude_path == Path("."):
-            raise ValueError(f"{field_name} must not be the project root")
-        if exclude_path in seen_exclude_dirs:
-            raise ValueError(f"Duplicate archive exclusion: {exclude_dir}")
-        for required_path in required_archive_paths:
-            if required_path == exclude_path or required_path.is_relative_to(exclude_path):
-                raise ValueError(
-                    f"{field_name} contains required project path: {required_path}"
-                )
-        seen_exclude_dirs.add(exclude_path)
-    if not isinstance(cfg.evaluator_args, tuple) or any(
-        not isinstance(argument, str) or not argument
-        for argument in cfg.evaluator_args
-    ):
-        raise ValueError(
-            "AdrevoConfig.evaluator_args must be a tuple of non-empty strings"
-        )
-    if (
-        cfg.evaluator_timeout_sec is not None
-        and not _is_positive_int(cfg.evaluator_timeout_sec)
-    ):
-        raise ValueError(
-            "AdrevoConfig.evaluator_timeout_sec must be None or an integer >= 1"
-        )
-    if (
-        not isinstance(cfg.evaluator_termination_grace_sec, int)
-        or isinstance(cfg.evaluator_termination_grace_sec, bool)
-        or cfg.evaluator_termination_grace_sec < 0
-    ):
-        raise ValueError(
-            "AdrevoConfig.evaluator_termination_grace_sec must be an integer >= 0"
-        )
-    if not isinstance(cfg.dl_evostate_freq, (int, float)) or cfg.dl_evostate_freq <= 0:
-        raise ValueError("AdrevoConfig.dl_evostate_freq must be a positive number")
-    if (
-        not isinstance(cfg.model_wait_poll_sec, (int, float))
-        or isinstance(cfg.model_wait_poll_sec, bool)
-        or cfg.model_wait_poll_sec <= 0
-    ):
-        raise ValueError("AdrevoConfig.model_wait_poll_sec must be a positive number")
-    if not isinstance(cfg.strategies, tuple):
-        raise ValueError("AdrevoConfig.strategies must be a tuple of non-empty strings")
-    for idx, strategy in enumerate(cfg.strategies):
-        if not isinstance(strategy, str) or not strategy.strip():
-            raise ValueError(
-                f"AdrevoConfig.strategies[{idx}] must be a non-empty string"
-            )
-    if not isinstance(cfg.pr_strategies, tuple):
-        raise ValueError("AdrevoConfig.pr_strategies must be a tuple of probabilities")
-    if len(cfg.pr_strategies) != len(cfg.strategies):
-        raise ValueError(
-            "AdrevoConfig.pr_strategies must have one probability per strategy"
-        )
-    if (
-        not isinstance(cfg.pr_no_strategy, (int, float))
-        or isinstance(cfg.pr_no_strategy, bool)
-        or cfg.pr_no_strategy < 0
-    ):
-        raise ValueError("AdrevoConfig.pr_no_strategy must be a non-negative number")
-    for idx, probability in enumerate(cfg.pr_strategies):
+            raise ValueError("Each job_file must be a YAML filename in the task root")
+        if name in seen:
+            raise ValueError(f"Duplicate job file in ladder: {name}")
+        seen.add(name)
+        if type(spec.max_concurrent_leases) is not int or spec.max_concurrent_leases < 1:
+            raise ValueError(f"{name} needs a positive integer max_concurrent_leases")
+    if type(config.num_agent_workers) is not int or config.num_agent_workers < 1:
+        raise ValueError("num_agent_workers must be a positive integer")
+    if type(config.max_generations) is not int or config.max_generations < 0:
+        raise ValueError("max_generations must be a nonnegative integer")
+    if not isinstance(config.maximize_combined_score, bool):
+        raise ValueError("maximize_combined_score must be a boolean")
+    if type(config.backtrack_steps) is not int or config.backtrack_steps < 1:
+        raise ValueError("backtrack_steps must be a positive integer")
+    if not isinstance(config.record_workspace, bool):
+        raise ValueError("record_workspace must be a boolean")
+    if len(config.strategies) != len(config.pr_strategies):
+        raise ValueError("Provide one probability per strategy")
+    if any(not isinstance(s, str) or not s.strip() for s in config.strategies):
+        raise ValueError("Strategies must be nonempty strings")
+    weights = (config.pr_no_strategy, *config.pr_strategies)
+    if any(type(p) not in (int, float) or not 0 <= p <= 1 for p in weights):
+        raise ValueError("Strategy probabilities must be between zero and one")
+    if not math.isclose(sum(weights), 1.0):
+        raise ValueError("Strategy probabilities including pr_no_strategy must sum to one")
+    for name in ("dl_evostate_freq", "preempt_poll_sec", "evaluator_termination_grace_sec"):
+        seconds = getattr(config, name)
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError(f"{name} must be a positive number of seconds")
+
+
+def load_job_identities(
+    task_dir: Path, ladder: tuple[JobSpec, ...]
+) -> dict[str, tuple[str, str]]:
+    """Check every rank before spending a generation and index its agent and model.
+
+    Harbor validates the job settings. Adrevo needs a single score per lease,
+    and compares scores only across jobs with the same evaluation settings.
+    The worker always supplies the unpacked task path to Harbor.
+    """
+    identities = {}
+    baseline = None
+    for spec in ladder:
+        path = task_dir / spec.job_file
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Expected a regular Harbor job file: {path}")
+        raw = load_config_source(path)
+        if not isinstance(raw, dict) or not raw.get("agents"):
+            raise ValueError(f"{path} must explicitly configure one agent")
+        job = JobConfig.model_validate(raw)
+        if len(job.agents) != 1 or job.n_samples != 1:
+            raise ValueError(f"{path} must specify one agent and one sample")
         if (
-            not isinstance(probability, (int, float))
-            or isinstance(probability, bool)
-            or probability < 0
+            job.datasets or job.source_jobs or len(job.tasks) > 1
+            or any(task.path != Path(".") or task.git_url for task in job.tasks)
         ):
-            raise ValueError(
-                f"AdrevoConfig.pr_strategies[{idx}] must be a non-negative number"
-            )
-    if abs(cfg.pr_no_strategy + sum(cfg.pr_strategies) - 1.0) > 1e-9:
-        raise ValueError(
-            "AdrevoConfig.pr_no_strategy + sum(pr_strategies) must equal 1.0"
+            raise ValueError(f"{path} must target only the local task")
+        if job.install_only or job.verifier.disable:
+            raise ValueError(f"{path} must run verification")
+
+        # Vary the agent's budget without changing how candidates are graded.
+        evaluation = (
+            job.verifier,
+            job.verifier_timeout_multiplier or job.timeout_multiplier,
+            job.environment,
         )
+        if baseline is None:
+            baseline = evaluation
+        elif evaluation != baseline:
+            raise ValueError(f"{path} must use the first job's verifier and environment")
 
-def _validate_relative_path(value: str, field_name: str) -> None:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{field_name} must be a non-empty relative path")
-    path = Path(value)
-    if path.is_absolute():
-        raise ValueError(f"{field_name} must be relative, got absolute path: {value}")
-    if any(part == ".." for part in path.parts):
-        raise ValueError(f"{field_name} must not contain '..': {value}")
-
-
-def _validate_model_specs(model_specs: list[ModelSpec]) -> None:
-    if not isinstance(model_specs, list):
-        raise ValueError("AdrevoConfig.build_evo_models must return a list of ModelSpec")
-    if not model_specs:
-        raise ValueError("AdrevoConfig.build_evo_models must return at least one ModelSpec")
-
-    model_ids = [spec.model_id for spec in model_specs if isinstance(spec, ModelSpec)]
-    duplicate_model_ids = {
-        model_id for model_id in model_ids if model_ids.count(model_id) > 1
-    }
-    if duplicate_model_ids:
-        raise ValueError(
-            "Duplicate ModelSpec.model_id values: "
-            + ", ".join(sorted(duplicate_model_ids))
-        )
-
-    for idx, spec in enumerate(model_specs):
-        if not isinstance(spec, ModelSpec):
-            raise ValueError(
-                f"AdrevoConfig.build_evo_models()[{idx}] must be a ModelSpec"
-            )
-        if not isinstance(spec.model_id, str) or not spec.model_id.strip():
-            raise ValueError(f"ModelSpec.model_id at index {idx} must be a non-empty string")
-        if (
-            not isinstance(spec.input_token_cost, (int, float))
-            or isinstance(spec.input_token_cost, bool)
-            or not math.isfinite(spec.input_token_cost)
-            or spec.input_token_cost < 0
-        ):
-            raise ValueError(
-                f"ModelSpec.input_token_cost for {spec.model_id!r} must be a finite non-negative number"
-            )
-        if (
-            not isinstance(spec.output_token_cost, (int, float))
-            or isinstance(spec.output_token_cost, bool)
-            or not math.isfinite(spec.output_token_cost)
-            or spec.output_token_cost < 0
-        ):
-            raise ValueError(
-                f"ModelSpec.output_token_cost for {spec.model_id!r} must be a finite non-negative number"
-            )
-        if not _is_positive_int(spec.max_concurrent_leases):
-            raise ValueError(
-                f"ModelSpec.max_concurrent_leases for {spec.model_id!r} must be an integer >= 1"
-            )
-        if not _is_positive_int(spec.max_model_turns):
-            raise ValueError(
-                f"ModelSpec.max_model_turns for {spec.model_id!r} must be an integer >= 1"
-            )
-
-def _is_positive_int(value: Any) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+        agent = job.agents[0]
+        name = agent.name or agent.import_path
+        if not name:
+            raise ValueError(f"{path} needs an agent name or import_path")
+        identities[spec.job_file] = (name, agent.model_name or name)
+    return identities
