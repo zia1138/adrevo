@@ -1,4 +1,8 @@
-artifacts = ["/app/main.py", "/app/pyproject.toml"]
+schema_version = "1.4"
+
+[[artifacts]]
+source = "/app"
+exclude = [".venv", "__pycache__", ".git", "circle_packing.json", "results.json"]
 
 [agent]
 user = "agent"

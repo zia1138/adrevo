@@ -25,6 +25,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "harbor" },
+    { name = "pyyaml" },
     { name = "questionary" },
     { name = "ray", extra = ["default"] },
     { name = "typer" },
@@ -48,6 +49,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "harbor", specifier = ">=0.28.0" },
+    { name = "pyyaml", specifier = ">=6" },
     { name = "questionary", specifier = ">=2.1.1" },
     { name = "ray", extras = ["default"], specifier = ">=2.9.1" },
     { name = "typer", specifier = ">=0.12.0" },

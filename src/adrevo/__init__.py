@@ -1,6 +1,5 @@
-"""Evolve Harbor tasks with parallel Ray workers.
+"""Tiered Harbor search on Ray.
 
-Start with AdrevoDriver.run_ray in driver.py for the lifetime of a run.
-Follow run_worker in agents.py for one worker's loop and
-ProgramDatabase.complete_trial in database.py for the search decisions.
+Read search.Search for the campaign policy, race.Race for a single competition,
+and distillation.HarborDistiller for the required knowledge transfer between tiers.
 """

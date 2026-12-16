@@ -1,31 +1,31 @@
-from adrevo.config import AdrevoConfig, JobSpec
+"""Small tiered search using the two Pi budgets and a final mixed-agent race."""
+
+from datetime import datetime
+from pathlib import Path
+
+from adrevo.config import AdrevoConfig, Assignment, Tier
 
 
 def get_adrevo_config() -> AdrevoConfig:
-    """Share ten parent claims across five workers after scoring the seed.
-
-    Each claim has a 40% chance of trying a new layout, a 40% chance of
-    refining the current layout and a 20% chance of receiving no hint.
-    If a claim tries several jobs, each sees the same hint and parent score.
-    """
+    """All Ray nodes must see the same absolute archive path."""
+    root = Path(__file__).resolve().parent
+    cheap = root / "job.yaml"
+    longer = root / "job-pi-long.yaml"
+    codex = root / "job-codex.yaml"
+    claude = root / "job-claude.yaml"
     return AdrevoConfig(
-        # Try Pi with a short budget, then a longer one, then other agents.
-        # Each file runs independently with harbor run -c <filename>.
-        # Remove ranks for providers you don't have credentials for.
-        job_ladder=(
-            JobSpec("job.yaml", max_concurrent_leases=5),
-            JobSpec("job-pi-long.yaml", max_concurrent_leases=3),
-            JobSpec("job-codex.yaml", max_concurrent_leases=2),
-            JobSpec("job-claude.yaml", max_concurrent_leases=1),
+        base_task=root,
+        archive=Path.cwd() / datetime.now().strftime("results_%Y%m%d_%H%M%S") / root.name,
+        tiers=(
+            Tier("explore", (Assignment(cheap, 3),), race_seconds=600, grace_seconds=60),
+            Tier("develop", (Assignment(cheap, 1), Assignment(longer, 2))),
+            Tier("frontier", (Assignment(codex, 1), Assignment(claude, 1))),
         ),
-        num_agent_workers=5,
-        max_generations=10,
-        maximize_combined_score=True,
-        backtrack_steps=1,
-        strategies=(
-            "Try a different initial arrangement of circle centers.",
-            "Refine the current arrangement using constrained local optimization.",
-        ),
-        pr_strategies=(0.4, 0.4),
-        pr_no_strategy=0.2,
+        distiller_yaml=longer,
+        strategy_generator_yaml=longer,
+        coordination="peer",
+        score_key="combined_score",
+        valid_key="valid",
+        max_campaigns=1,
+        max_races=10,
     )

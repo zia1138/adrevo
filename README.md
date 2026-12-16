@@ -1,135 +1,98 @@
 # adrevo <a href="https://zia1138.github.io/adrevo"><img src="docs/adrevo.png" align="right" alt="adrevo" /></a>
 
-**adrevo helps you plan and build research environments and evolve better algorithms with AI.** Inspired by systems like [ScientistTwo](https://arxiv.org/abs/2609.19644), it turns related work, existing code, and a research objective into a plan for fair comparisons and a trusted evaluator. That environment becomes the basis for discovery: language models propose algorithm improvements, the evaluator tests them, and adrevo keeps the candidates that score better.
-
-Inspired by [AlphaEvolve](https://deepmind.google/discover/blog/alphaevolve-a-gemini-powered-coding-agent-for-designing-advanced-algorithms/), adrevo adds **adaptive backtracking** to program evolution: it explores locally improving branches, but when every configured model fails to improve a branch, it walks back up the last globally improving lineage and tries a different direction.
+Adrevo searches for better implementations of a Harbor task. Ray runs trials in parallel. A Python driver chooses when to keep racing, move to another tier or start a new campaign. Harbor handles every agent call, including planning and distillation.
 
 > Experimental software for research and algorithm development.
 
-## Plan and build an evaluation environment
+## Run circle packing
 
-Start with a project containing `BACKGROUND.md` describing related work and, optionally, existing code or data. Planning is deliberately split into a scientific phase and an evaluation-design phase. Each command uses the Codex CLI and prints a session ID plus a command for resuming that stage interactively.
+Install Python 3.13+, uv and Docker. Each Ray worker needs the same Adrevo environment, the Harbor CLI on its PATH, Docker access and credentials for its assigned agents. The driver and workers must see the archive at the same absolute path. Use a shared mount for a cluster.
 
-```bash
-uv run adrevo research-plan my-project research-plans
-uv run adrevo eval-plan research-plans eval-plans
-uv run adrevo build eval-plans build-workspace
-```
-
-`research-plan` writes `RESEARCH_PLAN.md`. It selects one high-impact algorithm-discovery thesis from the related work and specifies the evidence required to support it: the measurements, correctness requirements, tradeoffs, relevant problem instances, experimental controls, and comparison methods.
-
-`eval-plan` reads `RESEARCH_PLAN.md` and writes a self-contained `EVAL_PLAN.md`. It preserves the research thesis, defines the exact metrics and `combined_score`, and specifies a concrete, minimal evaluation harness: its files, algorithm interface, data, comparison implementations, dependencies, validation, resource budgets, and experimental controls.
-
-`build` requires `RESEARCH_PLAN.md`, `EVAL_PLAN.md`, and `BACKGROUND.md`. It copies the project into a new workspace, then writes `BUILD.md` with instructions for implementing and validating the evaluator and comparison algorithms.
-
-## Run example evolution
-
-Prerequisites: Python 3.13+, [uv](https://docs.astral.sh/uv/), a [Cerebras](https://www.cerebras.ai) API key, an [OpenAI](https://platform.openai.com) API key, and a [Logfire](https://logfire.pydantic.dev/login) account. Create a Logfire project named `adrevo` before continuing.
+The following small run uses the Fireworks Pi template and requires `FIREWORKS_API_KEY`. It schedules one proposal and one optimization. Provider usage can incur charges.
 
 ```bash
-git clone https://github.com/zia1138/adrevo.git
-cd adrevo
 uv sync
-export CEREBRAS_API_KEY=...
-export OPENAI_API_KEY=...
-logfire auth
-logfire projects use adrevo
-uv run adrevo run examples/circle_packing --config config_cerebras.py --verbose
+uv run adrevo run examples/circle_packing --workers 1 --max-races 1 --verbose
 ```
 
-`uv sync` creates Adrevo's environment from this repository's `pyproject.toml`. The `--verbose` flag sends run logs and Pydantic AI traces to Logfire. This evolves a solution for packing 26 circles in a unit square; results are written to a timestamped `results_*` directory. For a Ray cluster, make the resulting `.logfire/` credentials (or `LOGFIRE_TOKEN`) available on every node.
-
-## How it works
-
-Adrevo evolves candidate code; it does not decide whether that code is correct. You provide the trusted evaluator that does.
-
-1. You provide a project with trusted `evaluate.py`, candidate files under the configured `evo_dir`, and a configuration.
-2. Adrevo asks models for replacements of the configured candidate files. It never edits `evaluate.py`.
-3. For each replacement, Adrevo runs `uv run python evaluate.py run <evo_dir>`. The evaluator builds and runs the candidate, validates its output, and writes `results.json`.
-4. Adrevo reads `results.json` and keeps candidates with a better `combined_score`.
-
-This boundary lets the evaluator stay stable and language-specific while the evolved candidate can use Python, Rust, Go, Node, or another runtime.
-
-## Code-as-config: trusted evaluator contract and environments
-
-Each project separates trusted evaluation from evolved code. This boundary keeps scoring stable while letting the candidate use any language or runtime.
-
-There are three environments:
-
-- **Adrevo:** the repository's `uv` environment runs the controller.
-- **Evaluator:** your root project's `pyproject.toml` and `uv` environment run trusted `evaluate.py`, separately from Adrevo's controller dependencies. Include Typer in this environment.
-- **Candidate:** the configured `evo_dir` (`evo/` by default) is built and run by the evaluator with uv, Cargo, Go, Node, Docker, or another runtime.
-
-Manage dependencies for evolved code in `evo_dir` yourself—for example, in the default `evo/pyproject.toml`. Adrevo does not install or list them.
-
-Each evaluation follows this contract:
+The full [example configuration](examples/circle_packing/config.py) includes Codex and Claude Code in its last tier. Review the model names, worker counts and provider access before running the full campaign.
 
 ```bash
-uv run python evaluate.py run <evo_dir>
+uv run adrevo run examples/circle_packing --coordination peer --verbose
 ```
 
-1. Adrevo copies the project, replaces the candidate files returned by the model, and invokes the Typer evaluator in the root project's `uv` environment.
-2. Trusted `evaluate.py` builds and runs the candidate, then validates its output file.
-3. The evaluator writes `results.json`; Adrevo reads it to decide whether the candidate improved.
+## Configure a search
 
-The evaluator must write:
+Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. The driver supplies the task, output directory, single sample and zero retries.
 
-```json
-{"correct": true, "error": null, "combined_score": 1.23}
-```
+CLI paths in the Python config resolve from the project directory. Use `--config` to select a different Python file, `--results-dir` to write under a new base directory grouped by project name, and `--ray-address` to connect to a cluster. `--workers N` limits each tier to the first N slots in assignment order. `--max-races` applies across all campaigns. Each race can involve many paid trials.
 
-`correct` is a boolean and `error` is a string or `null`. Larger `combined_score`
-values are better by default; set `maximize_combined_score=False` in
-`AdrevoConfig` when lower values are better. Adrevo never edits `evaluate.py`.
+Choose one coordination policy for the run.
 
-Create the project like this:
+- `independent` gives each worker one proposal trial.
+- `peer` starts with independent proposals. Each negotiation round gives every worker the same snapshot of the previous round. A single worker skips negotiation.
+- `centralized` uses one `strategy_generator_yaml` trial to return a JSON array of strategies in worker order.
+
+## What evolves
+
+Put the starter workspace in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. An agent can add, change or delete files there, including an optional `AGENTS.md`. Harbor collects `/app` when the trial ends. The [example task](examples/circle_packing/task.toml) excludes generated results, virtual environments and caches. Archives keep regular files and directories only.
+
+Each race starts all optimizers from the same workspace and gives each its assigned strategy. The verifier writes numeric rewards to `/logs/verifier/reward.json`. Adrevo requires `valid_key` equal to 1 and maximizes the finite value at `score_key`. Circle packing uses `valid` and `combined_score`.
+
+The first valid submission establishes the tier incumbent. A strictly better score with a gain of at least `min_gain * abs(incumbent_score)` advances it. The next race **replaces** `environment/app/` with the incumbent's collected workspace, so deleted files stay deleted. The original task still supplies the Dockerfile, objective and trusted tests. The global best retains even smaller gains.
+
+The race deadline starts after coordination. On the first qualifying result, `first_win` requests immediate interruption, `grace` shortens the deadline to at most the grace interval, and `finish` keeps the original deadline. The driver waits for Harbor teardown and ranks verified submissions that finished during shutdown too.
+
+After `failed_races` consecutive misses, the distiller writes a new `AGENTS.md` using evidence from all completed races. Each new tier starts with the original workspace and that single guidance file. The next campaign returns to the first tier.
+
+## Inspect one experiment
+
+Each Harbor invocation produces one **.tar.gz** containing the exact task inputs, a replay job, metadata and Harbor's original output. A one-worker run with one race looks like this.
 
 ```text
-my-project/
-├── evaluate.py        # trusted evaluator; writes results.json
-├── config.py          # models and run settings
-├── pyproject.toml     # trusted evaluator dependencies, managed by uv
-└── evo/               # evolvable candidate project
-    ├── main.py        # writes a benchmark-defined output file
-    └── pyproject.toml # candidate dependencies, if it uses uv
+circle_packing/
+  initial.tar.gz
+  best.tar.gz
+  search.json
+  experiments.jsonl
+  experiments/
+    000001-propose.tar.gz
+    000002-optimize.tar.gz
 ```
 
-`config.py` is ordinary Python—not YAML. Define `get_adrevo_config()` there, and define `build_evo_models()` for the models Adrevo uses to evolve the candidate.
+`initial.tar.gz` and `best.tar.gz` are runnable task snapshots with a `nop` job. The latter appears after the first valid submission. `search.json` reports the best experiment, race outcomes and latest distillation. `experiments.jsonl` indexes the metadata already inside each experiment. Negotiations, portfolios and distillations use the same numbering and archive format.
 
-### Multiple evolvable files
-
-`AdrevoConfig.evolvable_files` is the explicit allowlist of complete files Adrevo may modify. Each `EvolvableFile(file, lang_identifier)` gives a project-relative path under `evo_dir` and the Markdown fence language used to exchange that file with the model. `evo_dir` defaults to `evo`, and the default evolvable file is `evo/main.py` as Python.
-
-Models return complete replacements for one or more allowlisted files; files omitted from a response remain unchanged. For example, allow the candidate's source and dependencies to evolve together:
-
-```python
-evolvable_files=(
-    EvolvableFile("evo/main.py", "python"),
-    EvolvableFile("evo/pyproject.toml", "toml"),
-)
-```
-
-Run a project with:
+From the run directory, inspect an optimization without starting Harbor.
 
 ```bash
-uv run adrevo run my-project --config config_openai.py
+mkdir review
+tar -xzf experiments/000002-optimize.tar.gz -C review
+cd review
+cat metadata.json
+ls environment/app/
+ls jobs/trial/*/artifacts/app/
 ```
 
-Start from the [circle-packing example](examples/circle_packing), especially its [configuration](examples/circle_packing/config_openai.py) and [evaluator](examples/circle_packing/evaluate.py).
+The extracted directory is a Harbor task. `instruction.md` includes the assigned strategy. Compare `environment/app/` (before) with `jobs/trial/*/artifacts/app/` (after). The metadata identifies the parent, strategy experiment, worker and rewards. Interrupted jobs may have partial output. For downstream training, keep archived results and metadata out of agent inputs.
 
-## How search works
+From that directory, `harbor run -c job.yaml` replays the task under a fresh job name, preserving `jobs/trial/`. Replay still requires the configured provider access and external resources and may incur charges. Keep archives private because settings, logs and trajectories can contain sensitive data.
 
-1. Models propose complete replacements for one or more allowlisted candidate files; trusted `evaluate.py` runs them, validates their output, and reports a `combined_score`.
-2. A new global best becomes the committed search lineage. A local improvement can be explored as a side branch without replacing that lineage.
-3. If the final model in the configured model list cannot improve the current branch, adrevo backtracks one or more ancestors (`backtrack_steps`) and continues from there.
+## Automatic distillation
 
-The evaluator may use either score direction; configure `maximize_combined_score`
-accordingly. See [the configuration dataclasses](src/adrevo/config.py) for all settings.
+Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. The [distiller](src/adrevo/distillation.py) reads the original objective, starter code, latest guidance and selected evidence from completed races. It must produce a nonempty `/app/output/AGENTS.md` before the search advances.
+
+Each distillation experiment includes the new guidance under `jobs/trial/*/artifacts/app/output/AGENTS.md`.
+
+## Read the implementation
+
+Start with [Search.run](src/adrevo/search.py) for campaigns and tier transitions. [Race](src/adrevo/race.py) runs one competition using a [coordination policy](src/adrevo/coordination.py). [HarborRunner](src/adrevo/harbor.py) owns job preparation and Ray batches. [Archive](src/adrevo/archive.py) owns persistence and replay. [models.py](src/adrevo/models.py) defines the inputs and results passed between them.
+
+With Ray initialized, `Search(config).run()` returns a `SearchResult` with `best`, `guidance`, `archive` and `races`. Its `best` field is `None` if no candidate passed verification. Import `Search` from `adrevo.search`.
 
 ## Benchmarks
 
 Results use benchmark suites adapted from [skydiscover](https://github.com/skydiscover-ai/skydiscover). The OpenEvolve, GEPA, ShinkaEvolve, and AdaEvolve comparison rows are reported from the [AdaEvolve paper](https://arxiv.org/abs/2602.20133) with a GPT-5 backbone.
-adrevo results were obtained using `config_cerebras.py` configurations.
+These historical Adrevo results used the earlier `config_cerebras.py` configurations and predate tiered Harbor search.
 
 ### Mathematical optimization
 
