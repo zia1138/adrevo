@@ -1,9 +1,8 @@
-"""Use a Harbor trial to transfer AGENTS.md into the next tier's fresh code."""
+"""Distill the full race history into AGENTS.md for the next fresh tier."""
 
-from pathlib import Path
-
-from adrevo.harbor import HarborRunner
-from adrevo.models import AuxiliaryRequest, Stage
+from adrevo.archive import Archive
+from adrevo.auxiliary import auxiliary_request, run_all
+from adrevo.evidence import package_evidence
 
 
 DISTILLATION_PROMPT = """Read the objective, starter workspace in app/, any prior
@@ -15,30 +14,13 @@ Cite experiment IDs and include useful code snippets where justified.
 An unfinished trial provides no verdict on its hypothesis."""
 
 
-class HarborDistiller:
-    """The distillation experiment itself is the durable guidance checkpoint."""
-
-    def __init__(self, runner: HarborRunner):
-        self.runner = runner
-
-    def distill(self, prior: Path | None) -> Path:
-        archive = self.runner.archive
-        config = self.runner.config
-        # Only evidence is included. Embedding prior tasks would recursively
-        # duplicate all the history that went into their prompts.
-        with archive.starting_task(None, prior) as task:
-            history = task.parent / "history"
-            archive.evidence(history)
-            request = AuxiliaryRequest(
-                job_yaml=config.distiller_yaml,
-                prompt=DISTILLATION_PROMPT,
-                inputs={
-                    "objective.md": task / "instruction.md",
-                    "app": task / "environment" / "app",
-                    "history": history,
-                },
-                output="AGENTS.md",
-                timeout_sec=config.distillation_seconds,
-            )
-            stage = Stage("distill", prior=prior)
-            return self.runner.run(request, stage).experiment
+def distill(archive: Archive) -> None:
+    """Advance guidance only after the required AGENTS.md passes validation."""
+    template = archive.config.distiller_yaml
+    metadata = archive.metadata("distill", template)
+    metadata["races"] = [r["number"] for r in archive.races]
+    request = auxiliary_request(archive, template, metadata, DISTILLATION_PROMPT, "AGENTS.md")
+    evidence = package_evidence(archive, archive.races)
+    run_all(archive, [request], evidence)
+    archive.guidance = archive.load(metadata["id"])
+    archive.guidance_id = metadata["id"]

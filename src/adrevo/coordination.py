@@ -1,93 +1,78 @@
-"""Interchangeable strategy policies. Slot order stays fixed for the entire race."""
+"""Pair each strategy with the ID of its producing experiment in worker order."""
 
 import json
-from pathlib import Path
-from typing import Protocol
 
-from adrevo.archive import Archive, worker_specs
-from adrevo.harbor import HarborRunner
-from adrevo.models import AuxiliaryRequest, RaceSpec, Stage
-
-
-class Coordinator(Protocol):
-    """Assign one initial hypothesis to each worker in tier order."""
-
-    def generate(self, race: RaceSpec) -> list[str]: ...
+from adrevo.archive import Archive
+from adrevo.auxiliary import auxiliary_request, run_all
+from adrevo.config import Tier
+from adrevo.evidence import package_evidence
+from adrevo.project import load_template
 
 
-def proposal_inputs(race: RaceSpec, archive: Archive) -> dict[str, Path]:
-    """Limit proposals to current knowledge and the latest race within this tier."""
-    inputs = {
-        "objective.md": race.task / "instruction.md",
-        "app": race.task / "environment" / "app",
-    }
-    if race.recent:
-        evidence = race.task.parent / "recent-race"
-        if not evidence.exists():
-            archive.evidence(evidence, race.recent.number)
-        inputs["recent-race"] = evidence
-    return inputs
+def worker_specs(tier: Tier) -> list[dict]:
+    """Expose model identities without handing job settings to the planner."""
+    slots = []
+    for i, path in enumerate(tier.workers()):
+        agent = load_template(path)["agents"][0]
+        slots.append({
+            "worker_id": i, "job_config": path.name,
+            "harness": agent.get("name") or agent.get("import_path"),
+            "model": agent.get("model_name"),
+        })
+    return slots
 
 
-class IndependentCoordinator:
-    """Ask each optimizer's agent to propose its own strategy in a fresh task."""
+def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
+    """Use the same evidence for every peer round, including after a stalled race."""
+    config = archive.config
+    evidence = package_evidence(archive, [archive.recent]) if archive.recent else None
+    if config.coordination == "centralized":
+        return portfolio(archive, tier, evidence)
 
-    def __init__(self, runner: HarborRunner):
-        self.runner = runner
-
-    def generate(self, race: RaceSpec) -> list[str]:
-        prompt = """Read the objective, app workspace, any AGENTS.md and recent findings.
+    prompt = """Read the objective, app workspace, any AGENTS.md and recent findings.
 Independently propose a promising engineering strategy. Briefly explain the
 hypothesis, likely benefit and first experiment."""
-        return self.propose(race, Stage("propose", race), [prompt] * len(race.tier.workers()))
+    count = len(tier.workers())
+    prompts = [prompt] * count
+    rounds = config.coordination_rounds if config.coordination == "peer" and count > 1 else 0
 
-    def propose(self, race: RaceSpec, stage: Stage, prompts: list[str]) -> list[str]:
-        """Wait for every response before any later round can see it."""
-        inputs = proposal_inputs(race, self.runner.archive)
-        requests = [
-            AuxiliaryRequest(
-                job_yaml=job, prompt=prompt, inputs=inputs, output="strategy.md",
-                timeout_sec=self.runner.config.coordination_seconds,
-            )
-            for job, prompt in zip(race.tier.workers(), prompts, strict=True)
-        ]
-        return [response.text for response in self.runner.run_all(requests, stage)]
-
-
-class PeerCoordinator(IndependentCoordinator):
-    """Start independently, then negotiate against simultaneous snapshots."""
-
-    def generate(self, race: RaceSpec) -> list[str]:
-        strategies = super().generate(race)
-        if len(strategies) == 1:
-            return strategies
-
-        for round_no in range(self.runner.config.coordination_rounds):
-            snapshot = json.dumps(dict(enumerate(strategies)), indent=2)
-            prompts = [
-                f"""You are worker {i}. Review this snapshot of all proposals.
+    # The initial proposals precede any negotiation rounds.
+    proposals = propose(archive, tier, prompts, evidence)
+    for round_no in range(rounds):
+        snapshot = json.dumps({i: text for i, (text, _) in enumerate(proposals)}, indent=2)
+        prompts = [
+            f"""You are worker {i}. Review this snapshot of all proposals.
 
 {snapshot}
 
 Revise your own strategy to complement the others. When two proposals overlap,
 the lower ID keeps its direction by default. The higher ID should diversify
 unless replication is especially valuable. Return only your own proposal."""
-                for i in range(len(strategies))
-            ]
-            strategies = self.propose(race, Stage("negotiate", race, round_no), prompts)
-        return strategies
+            for i in range(count)
+        ]
+        proposals = propose(archive, tier, prompts, evidence, round_no)
+    return proposals
 
 
-class CentralizedCoordinator:
-    """A single generator trial supplies the whole portfolio in worker order."""
+def propose(
+    archive: Archive, tier: Tier, prompts: list[str], evidence: bytes | None,
+    round_no: int | None = None,
+) -> list[tuple[str, str]]:
+    """Each proposal or negotiation trial supplies one worker's strategy."""
+    kind = "propose" if round_no is None else "negotiate"
+    requests = []
+    for slot, (template, prompt) in enumerate(zip(tier.workers(), prompts, strict=True)):
+        metadata = archive.metadata(kind, template, tier, slot, round_no)
+        requests.append(auxiliary_request(archive, template, metadata, prompt, "strategy.md"))
+    texts = run_all(archive, requests, evidence)
+    return [(text, req.metadata["id"]) for text, req in zip(texts, requests, strict=True)]
 
-    def __init__(self, runner: HarborRunner):
-        self.runner = runner
 
-    def generate(self, race: RaceSpec) -> list[str]:
-        slots = worker_specs(race.tier)
-        count = len(slots)
-        prompt = f"""Read the objective, app workspace, any AGENTS.md and recent findings.
+def portfolio(archive: Archive, tier: Tier, evidence: bytes | None) -> list[tuple[str, str]]:
+    """One generator supplies all strategies, so every slot shares its experiment ID."""
+    slots = worker_specs(tier)
+    count = len(slots)
+    prompt = f"""Read the objective, app workspace, any AGENTS.md and recent findings.
 Propose {count} complementary engineering strategies to maximize the team's
 best verified improvement. Consider worker capabilities and favor diversity
 unless replication looks more promising. Give each worker a starting hypothesis
@@ -97,29 +82,15 @@ and room to experiment. Here are the worker slots in order.
 
 Return a JSON array of exactly {count} nonempty strings in that order.
 Omit Markdown fences and any additional prose."""
-        request = AuxiliaryRequest(
-            job_yaml=self.runner.config.strategy_generator_yaml,
-            prompt=prompt,
-            inputs=proposal_inputs(race, self.runner.archive),
-            output="strategies.json",
-            timeout_sec=self.runner.config.coordination_seconds,
-        )
-        response = self.runner.run(request, Stage("portfolio", race))
-        strategies = json.loads(response.text)
-        if (
-            not isinstance(strategies, list)
-            or len(strategies) != count
-            or any(not isinstance(s, str) or not s.strip() for s in strategies)
-        ):
-            raise ValueError(f"Expected {count} strategy strings in {response.experiment}")
-        return strategies
-
-
-def build_coordinator(runner: HarborRunner) -> Coordinator:
-    """Choose the policy once for all tiers and campaigns."""
-    policies = {
-        "independent": IndependentCoordinator,
-        "peer": PeerCoordinator,
-        "centralized": CentralizedCoordinator,
-    }
-    return policies[runner.config.coordination](runner)
+    template = archive.config.strategy_generator_yaml
+    metadata = archive.metadata("portfolio", template, tier)
+    request = auxiliary_request(archive, template, metadata, prompt, "strategies.json")
+    [text] = run_all(archive, [request], evidence)
+    strategies = json.loads(text)
+    if (
+        not isinstance(strategies, list)
+        or len(strategies) != count
+        or any(not isinstance(s, str) or not s.strip() for s in strategies)
+    ):
+        raise ValueError(f"Expected {count} strategy strings in {metadata['id']}")
+    return [(strategy, metadata["id"]) for strategy in strategies]

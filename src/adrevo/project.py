@@ -33,7 +33,12 @@ def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
 
 
 def load_template(path: Path) -> dict:
-    """Load one v2 agent. Adrevo supplies the task and output directory."""
+    """Read fresh settings for one worker from a reusable Harbor v2 template.
+
+    Runners customize the returned mapping in place. Reloading it isolates
+    changes such as the shorter timeout used for a proposal when the same
+    template also drives optimization.
+    """
     job = yaml.safe_load(path.read_text())
     if not isinstance(job, dict) or job.get("schema_version") != 2:
         raise ValueError(f"{path} must be a Harbor v2 job")
@@ -70,6 +75,8 @@ def validate_search(config: AdrevoConfig) -> None:
         if not (config.base_task / name).is_file():
             raise ValueError(f"Missing base task file {config.base_task / name}")
 
+    # The same YAML can fill many slots across tiers. Validate each file
+    # once, including the distiller even if only the first tier is configured.
     templates = {config.distiller_yaml}
     if config.coordination == "centralized":
         templates.add(config.strategy_generator_yaml)
@@ -91,6 +98,7 @@ def validate_search(config: AdrevoConfig) -> None:
 
 
 def validate_job(path: Path) -> None:
+    """Ask Harbor to parse the template and require a fresh trial with verification."""
     job = JobConfig.model_validate(load_template(path))
     if job.verifier.disable or job.install_only or job.source_jobs:
         raise ValueError(f"{path} must run an agent and verifier in a new trial")

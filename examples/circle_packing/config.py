@@ -7,7 +7,7 @@ from adrevo.config import AdrevoConfig, Assignment, Tier
 
 
 def get_adrevo_config() -> AdrevoConfig:
-    """All Ray nodes must see the same absolute archive path."""
+    """The driver stores the run locally and shares task inputs through Ray."""
     root = Path(__file__).resolve().parent
     cheap = root / "job.yaml"
     longer = root / "job-pi-long.yaml"

@@ -6,7 +6,7 @@ Adrevo searches for better implementations of a Harbor task. Ray runs trials in 
 
 ## Run circle packing
 
-Install Python 3.13+, uv and Docker. Each Ray worker needs the same Adrevo environment, the Harbor CLI on its PATH, Docker access and credentials for its assigned agents. The driver and workers must see the archive at the same absolute path. Use a shared mount for a cluster.
+Install Python 3.13+, uv and Docker. Each Ray worker needs the same Adrevo environment, the Harbor CLI on its PATH, Docker access and credentials for its assigned agents. Only the driver needs the project and archive directories. Ray transports task inputs and results. Any external resources referenced by a job or benchmark still need to be accessible on the workers.
 
 The following small run uses the Fireworks Pi template and requires `FIREWORKS_API_KEY`. It schedules one proposal and one optimization. Provider usage can incur charges.
 
@@ -23,7 +23,7 @@ uv run adrevo run examples/circle_packing --coordination peer --verbose
 
 ## Configure a search
 
-Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. The driver supplies the task, output directory, single sample and zero retries.
+Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Workers bind each template to a private task and output directory with one sample and zero retries.
 
 CLI paths in the Python config resolve from the project directory. Use `--config` to select a different Python file, `--results-dir` to write under a new base directory grouped by project name, and `--ray-address` to connect to a cluster. `--workers N` limits each tier to the first N slots in assignment order. `--max-races` applies across all campaigns. Each race can involve many paid trials.
 
@@ -41,7 +41,7 @@ Each race starts all optimizers from the same workspace and gives each its assig
 
 The first valid submission establishes the tier incumbent. A strictly better score with a gain of at least `min_gain * abs(incumbent_score)` advances it. The next race **replaces** `environment/app/` with the incumbent's collected workspace, so deleted files stay deleted. The original task still supplies the Dockerfile, objective and trusted tests. The global best retains even smaller gains.
 
-The race deadline starts after coordination. On the first qualifying result, `first_win` requests immediate interruption, `grace` shortens the deadline to at most the grace interval, and `finish` keeps the original deadline. The driver waits for Harbor teardown and ranks verified submissions that finished during shutdown too.
+The race deadline starts after coordination and submission. Workers finish packaging before Ray makes their results available. The driver checks each score before fetching its tarball. On the first qualifying result, `first_win` requests immediate interruption, `grace` shortens the deadline to at most the grace interval, and `finish` keeps the original deadline. The driver waits for Harbor teardown and ranks verified submissions that finished during shutdown too.
 
 After `failed_races` consecutive misses, the distiller writes a new `AGENTS.md` using evidence from all completed races. Each new tier starts with the original workspace and that single guidance file. The next campaign returns to the first tier.
 
@@ -85,9 +85,32 @@ Each distillation experiment includes the new guidance under `jobs/trial/*/artif
 
 ## Read the implementation
 
-Start with [Search.run](src/adrevo/search.py) for campaigns and tier transitions. [Race](src/adrevo/race.py) runs one competition using a [coordination policy](src/adrevo/coordination.py). [HarborRunner](src/adrevo/harbor.py) owns job preparation and Ray batches. [Archive](src/adrevo/archive.py) owns persistence and replay. [models.py](src/adrevo/models.py) defines the inputs and results passed between them.
+Start with [search](src/adrevo/search.py) for campaigns and tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. The driver reads the YAML templates and allocates an experiment ID before each submission.
 
-With Ray initialized, `Search(config).run()` returns a `SearchResult` with `best`, `guidance`, `archive` and `races`. Its `best` field is `None` if no candidate passed verification. Import `Search` from `adrevo.search`.
+Follow [run_optimization](src/adrevo/optimization.py) or [run_auxiliary](src/adrevo/auxiliary.py) for one trial. Each worker owns a temporary directory on its machine. The [experiment lifecycle](src/adrevo/experiment.py) packages those files into one in-memory `.tar.gz`.
+
+| Worker-local path | Path inside the experiment tarball |
+| --- | --- |
+| `task/` | Task files at the archive root |
+| `job.yaml` | `job.yaml` with relative paths for replay |
+| `metadata.json` | `metadata.json` with provenance and rewards |
+| `jobs/` | Original Harbor output under `jobs/` |
+
+Both workers take compressed inputs as top-level `bytes` arguments and return two Ray references from one invocation. The driver waits on the metadata reference first. With `first_win`, it signals cancellation before fetching the qualifying tarball. Running workers send [Harbor](src/adrevo/harbor.py) SIGINT and wait for teardown. The driver saves each tarball unchanged and indexes the results in worker order, including verified submissions completed during shutdown.
+
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, incumbent, global best and latest distillation as bytes. History contains metadata keyed by experiment ID. [Task restoration](src/adrevo/experiment.py) reconstructs the next workspace from the initial task and one optional tarball. For planning and distillation, the driver packages [selected evidence](src/adrevo/evidence.py) separately. Budget memory for active tarballs, concurrent results and the growing evidence bundle. Passing bytes directly can duplicate large inputs across submissions.
+
+With Ray initialized, call the Python entry point using your project configuration.
+
+```python
+from adrevo.search import search
+
+archive = search(config)
+if archive.best_id is not None:
+    print(archive.best_score, archive.path(archive.best_id))
+```
+
+`archive.best` contains the original winning experiment bytes. The separate `best.tar.gz` snapshot makes its output the starting code of a runnable task with a nop agent.
 
 ## Benchmarks
 

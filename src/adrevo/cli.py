@@ -12,7 +12,7 @@ import typer
 
 from adrevo.config import AdrevoConfig
 from adrevo.project import resolve_paths
-from adrevo.search import Search
+from adrevo.search import search
 
 app = typer.Typer()
 
@@ -68,6 +68,8 @@ def _ray_session(address: str | None, debug: bool):
     if debug:
         runtime_env = {"env_vars": {"RAY_DEBUG": "1", "RAY_DEBUG_POST_MORTEM": "1"}}
     ray.init(address=address, runtime_env=runtime_env)
+    # Give SIGTERM the same stack unwinding as Ctrl-C so active batches can
+    # signal Harbor and archive the results before Ray disconnects.
     previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         yield
@@ -107,6 +109,8 @@ def run(
         settings.max_campaigns = campaigns
     if coordination is not None:
         settings.coordination = coordination
+    # Cap slots in assignment order. For example, a limit of three on
+    # [two cheap, two expensive] keeps two cheap workers and one expensive.
     if workers is not None:
         tiers = []
         for tier in settings.tiers:
@@ -133,10 +137,10 @@ def run(
 
     with _ray_session(ray_address, ray_debug):
         typer.echo(f"Archive: {settings.archive}")
-        result = Search(settings, verbose=verbose).run()
+        result = search(settings, verbose=verbose)
         if result.best:
-            typer.echo(f"Best {settings.score_key}: {result.best.score} at {result.archive / 'best.tar.gz'}")
+            typer.echo(f"Best {settings.score_key}: {result.best_score} at {result.root / 'best.tar.gz'}")
         else:
             typer.echo("No valid candidate.")
-        if result.guidance:
-            typer.echo(f"Latest distillation: {result.guidance}")
+        if result.guidance_id:
+            typer.echo(f"Latest distillation: {result.path(result.guidance_id)}")

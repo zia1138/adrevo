@@ -26,7 +26,10 @@ class Tier:
     race_seconds: float = 3600
     grace_seconds: float = 300
     stop_policy: Literal["first_win", "grace", "finish"] = "grace"
+    # Count consecutive races without a qualifying gain, including races
+    # where no worker returned a valid implementation.
     failed_races: int = 2
+    # At a score of 200, a min_gain of 0.01 requires a score of at least 202.
     min_gain: float = 0.01
 
     def workers(self) -> list[Path]:
@@ -36,9 +39,15 @@ class Tier:
 
 @dataclass
 class AdrevoConfig:
-    """Edit these settings in the project's config.py before starting a search."""
+    """Return one instance from get_adrevo_config() in the project's config.py.
 
-    # Paths on the shared filesystem.
+    List tiers in execution order. Each assignment names a Harbor job YAML
+    that selects one agent and its settings. Changing assignments between
+    tiers lets a project escalate models, time budgets or parallelism.
+    """
+
+    # base_task contains the Harbor task with its starter code in environment/app.
+    # archive is a new directory on the driver. Ray transports the task and results.
     base_task: Path
     archive: Path
 
@@ -46,12 +55,16 @@ class AdrevoConfig:
     tiers: tuple[Tier, ...]
     distiller_yaml: Path
     distillation_seconds: float = 900
+    # A campaign visits every tier once. max_races caps the whole search,
+    # counting each group of competing optimizers as one race.
     max_campaigns: int = 3
     max_races: int = 100
 
     # Every tier uses the same strategy coordination policy.
     coordination: Literal["independent", "peer", "centralized"] = "peer"
+    # Only peer mode negotiates. Each round follows the initial proposals.
     coordination_rounds: int = 2
+    # Agent time limit for each planning trial, separate from race_seconds.
     coordination_seconds: float = 120
     strategy_generator_yaml: Path | None = None  # Only used in centralized mode.
     auxiliary_image: str = "python:3.12-bookworm"
