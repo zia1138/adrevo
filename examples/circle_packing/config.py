@@ -1,9 +1,9 @@
-"""Small tiered search using the two Pi budgets and a final mixed-agent race."""
+"""Small tiered search using the two Pi budgets and a mixed-agent tier."""
 
 from datetime import datetime
 from pathlib import Path
 
-from adrevo.config import AdrevoConfig, Assignment, Tier
+from adrevo.config import AdrevoConfig, Assignment, Tier, Transition
 
 
 def get_adrevo_config() -> AdrevoConfig:
@@ -16,16 +16,38 @@ def get_adrevo_config() -> AdrevoConfig:
     return AdrevoConfig(
         base_task=root,
         archive=Path.cwd() / datetime.now().strftime("results_%Y%m%d_%H%M%S") / root.name,
+        start_tier="explore",
         tiers=(
-            Tier("explore", (Assignment(cheap, 3),), race_seconds=600, grace_seconds=60),
-            Tier("develop", (Assignment(cheap, 1), Assignment(longer, 2))),
-            Tier("frontier", (Assignment(codex, 1), Assignment(claude, 1))),
+            Tier(
+                name="explore",
+                assignments=(Assignment(cheap, 3),),
+                race_seconds=600,
+                grace_seconds=60,
+                on_progress=Transition("explore"),
+                # Try fresh guidance on the same code before changing workers.
+                on_stagnation=(
+                    Transition("explore", distill=True),
+                    Transition("develop"),
+                ),
+            ),
+            Tier(
+                name="develop",
+                assignments=(Assignment(cheap, 1), Assignment(longer, 2)),
+                # Let cheaper workers exploit a new improvement.
+                on_progress=Transition("explore"),
+                on_stagnation=(Transition("frontier"),),
+            ),
+            Tier(
+                name="frontier",
+                assignments=(Assignment(codex, 1), Assignment(claude, 1)),
+                on_progress=Transition("frontier"),
+                on_stagnation=(Transition("explore", distill=True, restart=True),),
+            ),
         ),
         distiller_yaml=longer,
         strategy_generator_yaml=longer,
         coordination="peer",
         score_key="combined_score",
         valid_key="valid",
-        max_campaigns=1,
         max_races=10,
     )

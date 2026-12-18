@@ -1,12 +1,11 @@
 """Pair each strategy with the ID of its producing experiment in worker order."""
 
-import json
-
 from adrevo.archive import Archive
-from adrevo.auxiliary import run_all
 from adrevo.config import Tier
 from adrevo.evidence import package_evidence
-from adrevo.tasks import worker_specs
+from adrevo.negotiation import negotiate
+from adrevo.portfolio import portfolio
+from adrevo.proposal import propose
 
 
 def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
@@ -31,36 +30,5 @@ def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
         # the same idea. Freeze the proposals so every peer revises against
         # the same information, regardless of which one finishes first.
         snapshot = [text for text, _ in proposals]
-        proposals = propose(archive, tier, evidence, round_no, snapshot)
+        proposals = negotiate(archive, tier, evidence, round_no, snapshot)
     return proposals
-
-
-def propose(
-    archive: Archive, tier: Tier, evidence: bytes | None,
-    round_no: int | None = None, proposals: list[str] | None = None,
-) -> list[tuple[str, str]]:
-    """Each proposal or negotiation trial supplies one worker's strategy."""
-    kind = "propose" if round_no is None else "negotiate"
-    jobs = [
-        (template, archive.metadata(kind, template, tier, slot, round_no))
-        for slot, template in enumerate(tier.workers())
-    ]
-    texts = run_all(archive, jobs, evidence, proposals=proposals)
-    return [(text, meta["id"]) for text, (_, meta) in zip(texts, jobs, strict=True)]
-
-
-def portfolio(archive: Archive, tier: Tier, evidence: bytes | None) -> list[tuple[str, str]]:
-    """One generator supplies all strategies, so every slot shares its experiment ID."""
-    slots = worker_specs(tier)
-    count = len(slots)
-    template = archive.config.strategy_generator_yaml
-    metadata = archive.metadata("portfolio", template, tier)
-    [text] = run_all(archive, [(template, metadata)], evidence, workers=slots)
-    strategies = json.loads(text)
-    if (
-        not isinstance(strategies, list)
-        or len(strategies) != count
-        or any(not isinstance(s, str) or not s.strip() for s in strategies)
-    ):
-        raise ValueError(f"Expected {count} strategy strings in {metadata['id']}")
-    return [(strategy, metadata["id"]) for strategy in strategies]

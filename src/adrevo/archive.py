@@ -19,8 +19,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from adrevo.config import AdrevoConfig, Tier
-from adrevo.experiment import pack, write_json
-from adrevo.tasks import initial_snapshot, restore_task, write_nop_job
+from adrevo.experiment import initial_snapshot, pack, restore_task, write_json, write_nop_job
 
 
 def write_bytes(path: Path, data: bytes) -> None:
@@ -45,8 +44,8 @@ class Archive:
         if winner_id is not None:
             rewards = archive.experiments[winner_id]["rewards"]
 
-    The active tarballs live in initial, incumbent, best and guidance. Their
-    bytes stay out of both histories.
+    The starter, incumbent and global best are tarballs. Guidance is the
+    validated AGENTS.md text. The full distillation stays on disk.
     """
 
     def __init__(self, config: AdrevoConfig):
@@ -57,18 +56,17 @@ class Archive:
 
         self.sequence = count(1)  # Next experiment number in submission order.
         self.experiments: dict[str, dict] = {}  # Experiment ID to trial metadata.
-        self.races: list[dict] = []  # Completed race summaries across all campaigns.
-        self.campaign = 0  # Current campaign, numbered from 1 once search starts.
-        self.recent: dict | None = None  # Last race in this tier, even after a miss.
+        self.races: list[dict] = []  # Completed race summaries across all tiers.
+        self.recent: dict | None = None  # Last race since restart, even across tier changes.
 
-        # Active tar.gz bytes. Only the incumbent resets between tiers.
+        # Active tar.gz bytes. Only an explicit restart clears the incumbent.
         self.initial = self.save_initial(config.base_task)  # Frozen starter task.
         self.incumbent: bytes | None = None  # Trial supplying /app for the next race.
-        self.best: bytes | None = None  # Highest-scoring trial across all campaigns.
-        self.guidance: bytes | None = None  # Latest distillation containing AGENTS.md.
+        self.best: bytes | None = None  # Highest-scoring trial across all tiers.
+        self.guidance: str | None = None  # Latest distilled AGENTS.md.
 
         # Keys into experiments for the active trials.
-        self.incumbent_id: str | None = None  # Parent for this tier's next race.
+        self.incumbent_id: str | None = None  # Parent for the next race.
         self.best_id: str | None = None  # Source trial for best.tar.gz.
         self.guidance_id: str | None = None  # Trial that wrote the latest guidance.
 
@@ -82,19 +80,27 @@ class Archive:
         """Highest verified score in the run, or None before the first valid trial."""
         return self.experiments[self.best_id]["score"] if self.best_id else None
 
-    def reset_tier(self) -> None:
-        """Release the incumbent before distilling from the original code."""
+    @property
+    def guidance_for_race(self) -> str | None:
+        """Overlay new guidance once, preserving subsequent agent edits to /app."""
+        if self.incumbent_id:
+            parent = self.experiments[self.incumbent_id]
+            if parent["distillation_id"] == self.guidance_id:
+                return None
+        return self.guidance
+
+    def reset_implementation(self) -> None:
+        """Drop code and recent context while keeping guidance and the global best."""
         self.incumbent = None
         self.incumbent_id = None
         self.recent = None
 
-    def select(self, winner: dict, *, promote: bool, new_best: bool) -> None:
+    def promote(self, winner: dict, *, new_best: bool) -> None:
         """Load the selected trial once, even when it fills both roles."""
         trial_id = winner["id"]
         data = self.load(trial_id)
-        if promote:
-            self.incumbent = data
-            self.incumbent_id = trial_id
+        self.incumbent = data
+        self.incumbent_id = trial_id
         if new_best:
             self.best = data
             self.best_id = trial_id
@@ -112,10 +118,10 @@ class Archive:
         worker is the zero-based slot within a batch. round is the zero-based
         negotiation round or None for other kinds.
 
-        Race trials also carry campaign and race numbers (both one-based),
+        Race trials also carry a one-based race number,
         the tier name, and the incumbent's parent_id and parent_score. Both
         parent fields are None on a fresh start. distillation_id identifies
-        the guidance that seeded the tier, if any.
+        the latest guidance available to this workspace, if any.
 
         The optimizer adds strategy_id to link its proposal or portfolio.
         Distillation spans multiple races and adds their numbers as races.
@@ -128,7 +134,7 @@ class Archive:
         }
         if tier is not None:
             record.update(
-                campaign=self.campaign, tier=tier.name, race=len(self.races) + 1,
+                tier=tier.name, race=len(self.races) + 1,
                 parent_id=self.incumbent_id, parent_score=self.incumbent_score,
             )
         return record
@@ -160,7 +166,8 @@ class Archive:
         """
         write_json(self.root / "search.json", {
             "best": self.best_id, "best_score": self.best_score,
-            "distillation": self.guidance_id, "races": self.races,
+            "incumbent": self.incumbent_id, "distillation": self.guidance_id,
+            "races": self.races,
         })
 
     def save_initial(self, base_task: Path) -> bytes:

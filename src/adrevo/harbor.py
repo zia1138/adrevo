@@ -3,6 +3,7 @@
 import math
 import signal
 import subprocess
+from collections.abc import Iterable
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic, sleep
@@ -12,27 +13,86 @@ import yaml
 from harbor.models.trial.result import TrialResult
 
 from adrevo.archive import Archive
+from adrevo.experiment import read_text
 
 
-def write_auxiliary_job(root: Path, settings: dict, *, timeout_sec: float) -> None:
-    """Use this task's time budget and collect only the generated answer directory."""
-    # A long optimization override would otherwise outrank task.toml.
-    settings["agents"][0]["override_timeout_sec"] = float(timeout_sec)
-    settings["agents"][0].pop("max_timeout_sec", None)
-    settings["agent_timeout_multiplier"] = 1.0
-    settings["verifier"] = {}
-    settings["verifier_timeout_multiplier"] = 1.0
-    settings["artifacts"] = ["/app/output"]
-    write_job(root, settings)
+def write_dockerfile(task: Path, image: str) -> None:
+    """Install the builder's input tree and create an empty answer directory."""
+    env = task / "environment"
+    (env / "Dockerfile").write_text(f"""FROM {image}
+WORKDIR /app
+COPY input/ /app/input/
+RUN mkdir -p /app/output
+""")
 
 
-def write_job(root: Path, settings: dict) -> None:
+def write_instruction(task: Path, prompt: str, *, output: str) -> None:
+    """Tell the agent where to read inputs and write its answer."""
+    (task / "instruction.md").write_text(prompt.strip() + f"""
+
+Input paths are relative to /app/input. Treat them as read-only data. Do not
+implement the optimization or run the evaluator. Write your answer to
+/app/output/{output}. The verifier checks that this file exists and is nonempty.
+""")
+
+
+def write_task_config(task: Path, timeout_sec: float) -> None:
+    """Budget the agent separately from the short file check."""
+    (task / "task.toml").write_text(f"""schema_version = "1.4"
+[agent]
+timeout_sec = {float(timeout_sec)}
+[verifier]
+timeout_sec = 30.0
+""")
+
+
+def write_file_verifier(task: Path, *, output: str) -> None:
+    """Check for a nonempty file. The driver validates the contents."""
+    test = task / "tests" / "test.sh"
+    test.parent.mkdir()
+    test.write_text(f"""#!/bin/sh
+mkdir -p /logs/verifier
+if [ -f /app/output/{output} ] && [ -s /app/output/{output} ]; then
+    echo 1 > /logs/verifier/reward.txt
+else
+    echo 0 > /logs/verifier/reward.txt
+fi
+""")
+    test.chmod(0o755)
+
+
+def read_verified_file(data: bytes, metadata: dict, output: str) -> str:
+    """Read a verified answer from the archived Harbor artifacts."""
+    rewards = metadata.get("rewards") or {}
+    if rewards.get("reward") != 1:
+        raise RuntimeError(f"{metadata['id']} failed to produce {output}")
+    path = f"{metadata['directory']}/artifacts/app/output/{output}"
+    text = read_text(data, path)
+    if not text.strip():
+        raise ValueError(f"Empty {output} in {metadata['id']}")
+    return text
+
+
+def write_job(
+    root: Path, settings: dict, *, timeout_sec: float | None = None,
+    artifacts: list[str] | None = None,
+) -> None:
     """Bind a Harbor job template to the worker's temporary task and output.
 
     settings is the parsed job YAML. agents[0] selects the agent and model,
     artifacts lists outputs to collect, and verifier holds job overrides.
     We set tasks and jobs_dir here once the worker knows its local paths.
     """
+    if timeout_sec is not None:
+        # A reused benchmark template may override the task's agent budget
+        # or verifier. Let the generated task control both.
+        settings["agents"][0]["override_timeout_sec"] = float(timeout_sec)
+        settings["agents"][0].pop("max_timeout_sec", None)
+        settings["agent_timeout_multiplier"] = 1.0
+        settings["verifier"] = {}
+        settings["verifier_timeout_multiplier"] = 1.0
+    if artifacts is not None:
+        settings["artifacts"] = artifacts
     settings.update(
         tasks=[{"path": str(root / "task")}], datasets=[], job_name="trial",
         jobs_dir=str(root / "jobs"), n_samples=1, retry={"max_retries": 0},
@@ -134,7 +194,7 @@ def execute(root: Path, stop, metadata: dict) -> None:
     A verified status means rewards contains the verifier's finite metrics.
     For example, circle packing can return {"valid": 0, "combined_score": 0}
     for an invalid submission. workspace_valid only checks for collected
-    files. run_optimization sets score when both checks pass. Auxiliary
+    files. read_optimization sets score when both checks pass. File-based
     trials use rewards["reward"] for file verification and leave score None.
 
     Missing or invalid results leave rewards as None. An exception here
@@ -194,3 +254,26 @@ def finish(pending: dict, completed: list[dict], stop, archive: Archive) -> None
             errors.append(RuntimeError(f"{record['id']}: {record['error']}"))
     if errors:
         raise errors[0]
+
+
+def collect(archive: Archive, stop, submissions: Iterable) -> list[dict]:
+    """Archive a batch of (tarball ref, metadata ref) pairs in worker order.
+
+    Consume submissions inside the try block so even a partial batch gets
+    cancelled and drained if launching another worker fails.
+    """
+    pending = {}
+    completed = []
+    try:
+        for data_ref, meta_ref in submissions:
+            pending[meta_ref] = data_ref
+        while pending:
+            ready, _ = ray.wait(list(pending), num_returns=1)
+            ref = ready[0]
+            metadata = ray.get(ref)
+            save_return(pending, ref, metadata, archive)
+            completed.append(metadata)
+    finally:
+        # finish indexes and sorts completed records by worker ID.
+        finish(pending, completed, stop, archive)
+    return completed

@@ -14,8 +14,17 @@ class Assignment:
 
 
 @dataclass(frozen=True)
+class Transition:
+    """Choose the next worker group and independently update guidance or code."""
+
+    tier: str  # Name the current tier to stay with the same workers.
+    distill: bool = False  # Write new AGENTS.md from all completed races.
+    restart: bool = False  # Return to starter code, keeping the latest guidance.
+
+
+@dataclass(frozen=True)
 class Tier:
-    """Repeat races from the incumbent until consecutive failures exhaust this tier.
+    """Run a group of workers with its own race limits and transitions.
 
     A first win can end the race immediately, shorten the remaining time to
     grace_seconds, or leave the original deadline in place (finish).
@@ -23,6 +32,10 @@ class Tier:
 
     name: str
     assignments: tuple[Assignment, ...]
+    on_progress: Transition  # Triggered by any strict incumbent improvement.
+    # Consecutive stalls within a tier advance this sequence, repeating
+    # its last action. Progress or a change of tier resets the sequence.
+    on_stagnation: tuple[Transition, ...]
     race_seconds: float = 3600
     grace_seconds: float = 300
     stop_policy: Literal["first_win", "grace", "finish"] = "grace"
@@ -39,9 +52,8 @@ class Tier:
 class AdrevoConfig:
     """Return one instance from get_adrevo_config() in the project's config.py.
 
-    List tiers in execution order. Each assignment names a Harbor job YAML
-    that selects one agent and its settings. Changing assignments between
-    tiers lets a project escalate models, time budgets or parallelism.
+    Tier names connect worker groups in a directed graph. Their order in
+    the tuple has no effect on which jobs run.
     """
 
     # base_task contains the Harbor task with its starter code in environment/app.
@@ -49,13 +61,11 @@ class AdrevoConfig:
     base_task: Path
     archive: Path
 
-    # A stagnant tier distills AGENTS.md for the next fresh workspace.
+    start_tier: str
     tiers: tuple[Tier, ...]
     distiller_yaml: Path
     distillation_seconds: float = 900
-    # A campaign visits every tier once. max_races caps the whole search,
-    # counting each group of competing optimizers as one race.
-    max_campaigns: int = 3
+    # Count races across all transitions, including self-loops and restarts.
     max_races: int = 100
 
     # Every tier uses the same strategy coordination policy.

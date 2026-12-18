@@ -12,7 +12,7 @@ import ray
 import typer
 import yaml
 
-from adrevo.config import AdrevoConfig
+from adrevo.config import AdrevoConfig, Transition
 from adrevo.project import validate_base_task, validate_job
 from adrevo.search import search
 
@@ -54,7 +54,7 @@ def validate_search(config: AdrevoConfig) -> None:
         raise ValueError("Choose at least one tier and a supported coordination mode")
     if config.coordination == "centralized" and not config.strategy_generator_yaml:
         raise ValueError("Centralized coordination requires strategy_generator_yaml")
-    for name in ("max_campaigns", "max_races", "coordination_rounds"):
+    for name in ("max_races", "coordination_rounds"):
         value = getattr(config, name)
         if type(value) is not int or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
@@ -67,6 +67,12 @@ def validate_search(config: AdrevoConfig) -> None:
         if config.archive.is_relative_to(config.base_task / folder):
             raise ValueError(f"The archive must be outside the task's {folder} directory")
 
+    names = {tier.name for tier in config.tiers}
+    if len(names) != len(config.tiers):
+        raise ValueError("Tier names must be unique")
+    if config.start_tier not in names:
+        raise ValueError(f"Unknown start tier: {config.start_tier}")
+
     # The same YAML can fill many slots across tiers. Validate each file
     # once, including the distiller even if only the first tier is configured.
     templates = {config.distiller_yaml}
@@ -75,6 +81,13 @@ def validate_search(config: AdrevoConfig) -> None:
     for tier in config.tiers:
         if not tier.name or Path(tier.name).name != tier.name or not tier.assignments:
             raise ValueError("Each tier needs a simple name and at least one assignment")
+        if not tier.on_stagnation:
+            raise ValueError(f"{tier.name} needs at least one stagnation transition")
+        for action in (tier.on_progress, *tier.on_stagnation):
+            if not isinstance(action, Transition) or action.tier not in names:
+                raise ValueError(f"Invalid transition from {tier.name}: {action!r}")
+            if type(action.distill) is not bool or type(action.restart) is not bool:
+                raise ValueError(f"{tier.name} needs boolean distill and restart flags")
         if tier.stop_policy not in ("first_win", "grace", "finish"):
             raise ValueError(f"Unknown stop policy for {tier.name}")
         limits = (tier.race_seconds, tier.grace_seconds)
@@ -152,9 +165,8 @@ def run(
     non_interactive: bool = typer.Option(False, help="Disable config selection prompts."),
     races: int | None = typer.Option(
         None, "--max-races", "--races", min=0,
-        help="Total race budget across all tiers and campaigns.",
+        help="Total race budget across all tiers.",
     ),
-    campaigns: int | None = typer.Option(None, "--max-campaigns", "--campaigns", min=0),
     coordination: str | None = typer.Option(None, help="independent, peer or centralized"),
     workers: int | None = typer.Option(
         None, "--workers", "-w", min=1, help="Limit each tier to its first N worker slots."
@@ -172,8 +184,6 @@ def run(
     settings = _load_project_config(task_dir, config, non_interactive)
     if races is not None:
         settings.max_races = races
-    if campaigns is not None:
-        settings.max_campaigns = campaigns
     if coordination is not None:
         settings.coordination = coordination
     # Cap slots in assignment order. For example, a limit of three on

@@ -23,7 +23,7 @@ def race(archive: Archive, tier: Tier) -> dict | None:
     archive.recent holds the smaller race summary also appended to archive.races.
     Its winner field is an experiment ID and score is the winning score. Both
     are None for an unsuccessful race. improved says whether the winner
-    established or beat the tier incumbent.
+    established or beat the incumbent.
     """
     # 1. Plan before starting the optimization clock. Each worker gets a
     # hypothesis to explore and can change direction during its own trial.
@@ -42,7 +42,8 @@ def race(archive: Archive, tier: Tier) -> dict | None:
             metadata["strategy_id"] = strategy_id
             data_ref, meta_ref = run_optimization.remote(
                 archive.initial,
-                archive.incumbent or archive.guidance,
+                archive.incumbent,
+                guidance=archive.guidance_for_race,
                 settings=load_template(template),
                 metadata=metadata,
                 strategy=text,
@@ -71,7 +72,8 @@ def race(archive: Archive, tier: Tier) -> dict | None:
     # planning round sees this race and distillation sees all completed races.
     # stop_reason records what ended the wait under the chosen stop_policy.
     archive.recent = {
-        "number": len(archive.races) + 1, "campaign": archive.campaign, "tier": tier.name,
+        "number": len(archive.races) + 1, "tier": tier.name,
+        "incumbent_score": archive.incumbent_score,
         "winner": winner["id"] if winner else None, "score": score,
         "improved": improves(score, archive.incumbent_score),
         "stop_reason": reason, "stop_policy": tier.stop_policy,

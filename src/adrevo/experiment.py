@@ -7,9 +7,11 @@ to Ray as a separate return value for quick access to the verifier score.
 """
 
 import json
+import shutil
 import tarfile
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -95,3 +97,64 @@ def extract_tree(
             relative = name.relative_to(prefix)
             if relative.parts and (member.isfile() or member.isdir()):
                 tar.extract(member.replace(name=str(relative)), destination, filter="data")
+
+
+def restore_task(
+    task: Path, initial: bytes, source: bytes | None, *, guidance: str | None = None,
+) -> None:
+    """Always restore the Dockerfile and verifier from the original benchmark."""
+    extract_task(initial, task)
+    restore_app(task / "environment" / "app", initial, source, guidance=guidance)
+
+
+def restore_app(
+    app: Path, initial: bytes, source: bytes | None, *, guidance: str | None,
+) -> None:
+    """Restore the selected implementation, then overlay any new AGENTS.md."""
+    if source is not None:
+        # Replace the entire workspace so deleted files stay deleted.
+        if app.exists():
+            shutil.rmtree(app)
+        extract_artifact(source, "/app", app)
+        if not any(app.iterdir()):
+            raise ValueError("Missing incumbent workspace")
+    elif not app.exists():
+        extract_tree(initial, app, Path("environment/app"))
+
+    if guidance is not None:
+        (app / "AGENTS.md").write_text(guidance)
+
+
+def copy_snapshot(source: Path, dest: Path) -> None:
+    """Do not follow agent-created links into the host filesystem."""
+    if source.is_symlink():
+        raise ValueError(f"Unexpected snapshot link at {source}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        def ignore(directory, names):
+            return [name for name in names if (Path(directory) / name).is_symlink()]
+
+        shutil.copytree(source, dest, ignore=ignore)
+    else:
+        shutil.copy2(source, dest)
+
+
+def initial_snapshot(base_task: Path) -> bytes:
+    """Freeze the starter files for this search."""
+    with TemporaryDirectory() as directory:
+        task = Path(directory)
+        for name in TASK_ENTRIES:
+            source = base_task / name
+            if source.exists():
+                copy_snapshot(source, task / name)
+        write_nop_job(task)
+        return pack(task)
+
+
+def write_nop_job(task: Path) -> None:
+    """Use Harbor's nop agent to evaluate a snapshot without editing the workspace."""
+    settings = {
+        "schema_version": 2, "tasks": [{"path": "./"}],
+        "agents": [{"name": "nop"}], "retry": {"max_retries": 0},
+    }
+    (task / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))

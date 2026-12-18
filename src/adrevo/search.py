@@ -1,4 +1,6 @@
-"""Campaign policy. Only the driver holds the archive and chooses which code survives."""
+"""Follow named tier transitions while keeping one global race budget."""
+
+from dataclasses import asdict
 
 from adrevo.archive import Archive
 from adrevo.config import AdrevoConfig
@@ -7,59 +9,63 @@ from adrevo.race import improves, race
 
 
 def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
-    """Visit the configured tiers in order until the campaign or race budget runs out.
-
-    The caller supplies a validated configuration with resolved paths.
-    A tier inherits knowledge from earlier tiers but starts with the original
-    code. Losing races contribute evidence without replacing the incumbent.
-    """
-    # 1. Freeze the original benchmark once. Every worker can then recover
-    # the same objective, starter code and verifier throughout the search.
+    """Race from the incumbent, then apply the configured response to the result."""
     archive = Archive(config)
     archive.save_summary()
+    tiers = {tier.name: tier for tier in config.tiers}
+    tier = tiers[config.start_tier]
+    failures = 0  # Consecutive misses since progress or the last intervention.
+    step = 0  # Next index in the current tier's stagnation sequence.
 
-    # 2. Visit tiers in the order chosen by the project. A later tier can
-    # spend more on difficult problems. A new campaign gives the first tier
-    # another attempt with everything distilled in previous campaigns.
-    for campaign in range(1, config.max_campaigns + 1):
-        archive.campaign = campaign
-        for tier in config.tiers:
+    for number in range(1, config.max_races + 1):
+        if verbose:
+            print(f"Race {number}, tier {tier.name}", flush=True)
+
+        # A restart clears the incumbent. The first valid score then counts
+        # as progress even if a previous implementation scored higher.
+        winner = race(archive, tier)
+        result = archive.races[-1]
+        if winner is not None and result["improved"]:
+            archive.promote(winner, new_best=improves(winner["score"], archive.best_score))
             failures = 0
-            # 3. Keep racing while this mix of workers makes progress. The
-            # global budget can cut a tier short before it reaches stagnation.
-            while failures < tier.failed_races:
-                if len(archive.races) >= config.max_races:
-                    return archive
-                if verbose:
-                    number = len(archive.races) + 1
-                    print(f"Campaign {campaign}, race {number}, tier {tier.name}", flush=True)
-
-                # Each race tries several strategies from one starting point.
-                # Even a losing race gives the next planners new evidence.
-                winner = race(archive, tier)
-                score = winner["score"] if winner else None
-
-                # 4. Decide what to build on and what to keep as the answer.
-                # A fresh tier can improve without beating a previous tier's best.
-                promote = improves(score, archive.incumbent_score)
-                new_best = improves(score, archive.best_score)
-                if winner and (promote or new_best):
-                    archive.select(winner, promote=promote, new_best=new_best)
-
-                # Only consecutive misses end the tier. A promotion gives
-                # the new implementation a full chance to improve again.
-                failures = 0 if promote else failures + 1
+            step = 0
+            action = tier.on_progress
+            result["trigger"] = "progress"
+        else:
+            failures += 1
+            if failures < tier.failed_races:
+                # Keep racing from the same code until the full streak of misses.
+                result.update(consecutive_failures=failures, transition=None)
                 archive.save_summary()
                 if verbose:
-                    print(f"Winner {score}, consecutive failures {failures}", flush=True)
+                    print(f"Consecutive misses {failures}/{tier.failed_races}", flush=True)
+                continue
 
-            # 5. Progress stalled. Reset the code before distillation so the
-            # agent writes advice for someone starting from the original task.
-            # Keep the global best and all trial evidence. Even the final tier
-            # produces guidance that can be inspected after the run.
-            archive.reset_tier()
-            if verbose:
-                print(f"Distilling {len(archive.races)} races into AGENTS.md", flush=True)
+            action = tier.on_stagnation[step]
+            result["trigger"] = "stagnation"
+            result["stagnation_step"] = step + 1
+            # Self-loops try the next intervention, repeating the last one.
+            step = min(step + 1, len(tier.on_stagnation) - 1)
+
+        result["consecutive_failures"] = failures
+        failures = 0
+        # Save the decision before a paid distillation so the triggering
+        # race survives even if the driver is interrupted during that trial.
+        result["transition"] = asdict(action)
+        archive.save_summary()
+        if verbose:
+            print(f"{result['trigger']} in {tier.name} -> {action}", flush=True)
+
+        # Knowledge, implementation and worker group change independently.
+        if action.distill:
             distill(archive)
+            result["distillation_id"] = archive.guidance_id
+        if action.restart:
+            archive.reset_implementation()
+        if action.tier != tier.name:
+            step = 0
+        tier = tiers[action.tier]
+        if action.distill or action.restart:
             archive.save_summary()
+
     return archive
