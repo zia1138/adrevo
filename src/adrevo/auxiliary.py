@@ -1,114 +1,51 @@
-"""Generate ordinary Harbor tasks whose deliverable is a single text file."""
+"""Generate ordinary Harbor tasks whose deliverable is a single text file.
 
-import shutil
-from dataclasses import dataclass
+Planning runs before a race to choose what to try. Distillation runs after
+a tier stalls to decide what future agents should know. Both need the
+objective, starting code and evidence. A small verifier checks that an
+answer was produced. Only optimization trials can change the best score.
+"""
+
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import ray
 
 from adrevo.archive import Archive
-from adrevo.evidence import extract_evidence
-from adrevo.experiment import package_experiment, read_text, restore_task
-from adrevo.harbor import Cancellation, execute, finish, save_return, write_job
+from adrevo.experiment import package_experiment, read_text
+from adrevo.harbor import Cancellation, execute, finish, save_return, write_auxiliary_job
 from adrevo.project import load_template
-
-
-@dataclass(frozen=True)
-class AuxiliaryRequest:
-    """Inputs for one generated task. output is relative to /app/output."""
-
-    metadata: dict
-    settings: dict
-    image: str
-    prompt: str
-    output: str
-    timeout_sec: float
-
-
-def auxiliary_request(
-    archive: Archive, template: Path, metadata: dict, prompt: str, output: str,
-) -> AuxiliaryRequest:
-    """Resolve the job on the driver before dispatching the worker."""
-    config = archive.config
-    timeout = (config.distillation_seconds if metadata["kind"] == "distill"
-               else config.coordination_seconds)
-    return AuxiliaryRequest(
-        metadata, load_template(template), config.auxiliary_image, prompt, output, timeout,
-    )
-
-
-def prepare_auxiliary(root: Path, request: AuxiliaryRequest, evidence: bytes | None) -> None:
-    """Copy selected inputs into a generic task without the benchmark verifier."""
-    output = request.output
-    task = root / "task"
-    env = task / "environment"
-    inputs = env / "input"
-    inputs.mkdir(parents=True)
-    base = root / "base"
-    shutil.move(base / "instruction.md", inputs / "objective.md")
-    shutil.move(base / "environment" / "app", inputs / "app")
-    if evidence:
-        name = "history" if request.metadata["kind"] == "distill" else "recent-race"
-        extract_evidence(evidence, inputs / name)
-
-    (env / "Dockerfile").write_text(f"""FROM {request.image}
-WORKDIR /app
-COPY input/ /app/input/
-RUN mkdir -p /app/output
-""")
-    (task / "instruction.md").write_text(request.prompt.strip() + f"""
-
-Read the snapshots in /app/input as data and leave them unchanged. Do not
-implement the optimization or run the evaluator. Write your answer to
-/app/output/{output}. The verifier checks that this file exists and is nonempty.
-""")
-    (task / "task.toml").write_text(f"""schema_version = "1.4"
-[agent]
-timeout_sec = {float(request.timeout_sec)}
-[verifier]
-timeout_sec = 30.0
-""")
-    test = task / "tests" / "test.sh"
-    test.parent.mkdir()
-    test.write_text(f"""#!/bin/sh
-mkdir -p /logs/verifier
-if [ -f /app/output/{output} ] && [ -s /app/output/{output} ]; then
-    echo 1 > /logs/verifier/reward.txt
-else
-    echo 0 > /logs/verifier/reward.txt
-fi
-""")
-    test.chmod(0o755)
-
-    job = request.settings
-    # A long optimization override would otherwise outrank task.toml.
-    job["agents"][0]["override_timeout_sec"] = float(request.timeout_sec)
-    job["agents"][0].pop("max_timeout_sec", None)
-    job["agent_timeout_multiplier"] = 1.0
-    job["verifier"] = {}
-    job["verifier_timeout_multiplier"] = 1.0
-    job["artifacts"] = ["/app/output"]
+from adrevo.tasks import AUXILIARY_OUTPUTS, auxiliary_timeout, build_auxiliary_task
 
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_auxiliary(
     initial: bytes, source: bytes | None, evidence: bytes | None,
-    request: AuxiliaryRequest, stop,
+    *,
+    settings: dict,
+    metadata: dict,
+    image: str,
+    timeout_sec: float,
+    stop,
+    proposals: list[str] | None = None,
+    workers: list[dict] | None = None,
 ) -> tuple[bytes, dict]:
     """Keep the original benchmark outside the task that gets packaged."""
     with TemporaryDirectory(prefix="adrevo-aux-") as directory:
         root = Path(directory).resolve()
-        restore_task(root / "base", initial, source)
-        prepare_auxiliary(root, request, evidence)
-        write_job(root, request.settings)
-        metadata = request.metadata
+        build_auxiliary_task(
+            root / "task", initial, source, evidence,
+            kind=metadata["kind"], worker_id=metadata["worker"],
+            image=image, timeout_sec=timeout_sec, proposals=proposals, workers=workers,
+        )
+        write_auxiliary_job(root, settings, timeout_sec=timeout_sec)
         execute(root, stop, metadata)
         return package_experiment(root, metadata), metadata
 
 
-def read_response(archive: Archive, metadata: dict, output: str) -> str:
+def read_response(archive: Archive, metadata: dict) -> str:
     """Validate one archived file. The coordinator checks any JSON schema."""
+    output = AUXILIARY_OUTPUTS[metadata["kind"]]
     rewards = metadata.get("rewards") or {}
     if rewards.get("reward") != 1:
         raise RuntimeError(f"{metadata['id']} failed to produce {output}")
@@ -120,16 +57,35 @@ def read_response(archive: Archive, metadata: dict, output: str) -> str:
 
 
 def run_all(
-    archive: Archive, requests: list[AuxiliaryRequest], evidence: bytes | None,
+    archive: Archive,
+    jobs: list[tuple[Path, dict]],
+    evidence: bytes | None,
+    *,
+    proposals: list[str] | None = None,
+    workers: list[dict] | None = None,
 ) -> list[str]:
-    """Return text in slot order. The driver's request IDs identify the source trials."""
+    """Run one batch of (job template, trial metadata) pairs in worker order.
+
+    Every peer sees the same proposal snapshot. The portfolio generator
+    instead receives descriptions of the optimizer slots.
+    """
     stop = Cancellation.remote()
+    # Map the metadata reference to the corresponding tarball reference.
     pending = {}
     completed = []
     try:
-        for request in requests:
+        for template, metadata in jobs:
             data_ref, meta_ref = run_auxiliary.remote(
-                archive.initial, archive.incumbent or archive.guidance, evidence, request, stop,
+                archive.initial,
+                archive.incumbent or archive.guidance,
+                evidence,
+                settings=load_template(template),
+                metadata=metadata,
+                image=archive.config.auxiliary_image,
+                timeout_sec=auxiliary_timeout(archive.config, metadata["kind"]),
+                stop=stop,
+                proposals=proposals,
+                workers=workers,
             )
             pending[meta_ref] = data_ref
         while pending:
@@ -140,7 +96,4 @@ def run_all(
             completed.append(metadata)
     finally:
         finish(pending, completed, stop, archive)
-    return [
-        read_response(archive, record, request.output)
-        for record, request in zip(completed, requests, strict=True)
-    ]
+    return [read_response(archive, record) for record in completed]

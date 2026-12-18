@@ -14,15 +14,13 @@ supplies the verifier and build instructions for subsequent races.
 """
 
 import json
-import shutil
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import yaml
-
 from adrevo.config import AdrevoConfig, Tier
-from adrevo.experiment import TASK_ENTRIES, pack, restore_task, workspace_artifacts, write_json
+from adrevo.experiment import pack, write_json
+from adrevo.tasks import initial_snapshot, restore_task, write_nop_job
 
 
 def write_bytes(path: Path, data: bytes) -> None:
@@ -35,53 +33,53 @@ def write_bytes(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def copy_snapshot(source: Path, dest: Path) -> None:
-    """Do not follow agent-created links into the host filesystem."""
-    if source.is_symlink():
-        raise ValueError(f"Unexpected snapshot link at {source}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        def ignore(directory, names):
-            return [name for name in names if (Path(directory) / name).is_symlink()]
-
-        shutil.copytree(source, dest, ignore=ignore)
-    else:
-        shutil.copy2(source, dest)
-
-
 class Archive:
     """Driver-owned search state and persistence. Never send this object to Ray.
 
-    Only active snapshots stay in memory. The history consists of JSON records
-    keyed by submission ID. All attempts, including interrupted ones, have
-    their own standalone tarball whenever the worker returned a result.
+    experiments maps each Adrevo ID to the trial metadata also stored in
+    metadata.json and experiments.jsonl. races holds one summary per completed
+    race in chronological order. For example, to inspect the most recent
+    winner's verifier output, follow its ID back to the trial record.
+
+        winner_id = archive.races[-1]["winner"]
+        if winner_id is not None:
+            rewards = archive.experiments[winner_id]["rewards"]
+
+    The active tarballs live in initial, incumbent, best and guidance. Their
+    bytes stay out of both histories.
     """
 
     def __init__(self, config: AdrevoConfig):
-        self.config = config
-        self.root = config.archive
+        self.config = config  # Resolved search settings for this run.
+        self.root = config.archive  # Driver directory for all run outputs.
         self.root.mkdir(parents=True)
         (self.root / "experiments").mkdir()
-        self.sequence = count(1)
-        self.experiments: dict[str, dict] = {}
-        self.races: list[dict] = []
-        self.campaign = 0
-        self.recent: dict | None = None
 
-        self.initial = self.save_initial(config.base_task)
-        self.incumbent: bytes | None = None
-        self.best: bytes | None = None
-        self.guidance: bytes | None = None
-        self.incumbent_id: str | None = None
-        self.best_id: str | None = None
-        self.guidance_id: str | None = None
+        self.sequence = count(1)  # Next experiment number in submission order.
+        self.experiments: dict[str, dict] = {}  # Experiment ID to trial metadata.
+        self.races: list[dict] = []  # Completed race summaries across all campaigns.
+        self.campaign = 0  # Current campaign, numbered from 1 once search starts.
+        self.recent: dict | None = None  # Last race in this tier, even after a miss.
+
+        # Active tar.gz bytes. Only the incumbent resets between tiers.
+        self.initial = self.save_initial(config.base_task)  # Frozen starter task.
+        self.incumbent: bytes | None = None  # Trial supplying /app for the next race.
+        self.best: bytes | None = None  # Highest-scoring trial across all campaigns.
+        self.guidance: bytes | None = None  # Latest distillation containing AGENTS.md.
+
+        # Keys into experiments for the active trials.
+        self.incumbent_id: str | None = None  # Parent for this tier's next race.
+        self.best_id: str | None = None  # Source trial for best.tar.gz.
+        self.guidance_id: str | None = None  # Trial that wrote the latest guidance.
 
     @property
     def incumbent_score(self) -> float | None:
+        """Score the next race must improve on to advance this tier."""
         return self.experiments[self.incumbent_id]["score"] if self.incumbent_id else None
 
     @property
     def best_score(self) -> float | None:
+        """Highest verified score in the run, or None before the first valid trial."""
         return self.experiments[self.best_id]["score"] if self.best_id else None
 
     def reset_tier(self) -> None:
@@ -106,7 +104,23 @@ class Archive:
         self, kind: str, template: Path, tier: Tier | None = None,
         slot: int = 0, round_no: int | None = None,
     ) -> dict:
-        """Assign each worker a stable ID and capture its starting point before launch."""
+        """Build the part of a trial record known before the worker starts.
+
+        id is the archive filename without .tar.gz, e.g. "000042-optimize".
+        kind is propose, negotiate, portfolio, optimize or distill. job_template
+        names the YAML file and coordination records the run-wide policy.
+        worker is the zero-based slot within a batch. round is the zero-based
+        negotiation round or None for other kinds.
+
+        Race trials also carry campaign and race numbers (both one-based),
+        the tier name, and the incumbent's parent_id and parent_score. Both
+        parent fields are None on a fresh start. distillation_id identifies
+        the guidance that seeded the tier, if any.
+
+        The optimizer adds strategy_id to link its proposal or portfolio.
+        Distillation spans multiple races and adds their numbers as races.
+        harbor.execute fills in the result fields on the worker.
+        """
         record = {
             "id": f"{next(self.sequence):06d}-{kind}", "kind": kind,
             "job_template": template.name, "coordination": self.config.coordination,
@@ -138,6 +152,12 @@ class Archive:
                 stream.write(json.dumps(record, allow_nan=False) + "\n")
 
     def save_summary(self) -> None:
+        """Write search.json with race summaries and optional experiment IDs.
+
+        best identifies the highest scoring optimization across all tiers.
+        distillation identifies the latest guidance. Both IDs can be used
+        with load() to fetch the original trial tarball.
+        """
         write_json(self.root / "search.json", {
             "best": self.best_id, "best_score": self.best_score,
             "distillation": self.guidance_id, "races": self.races,
@@ -146,14 +166,7 @@ class Archive:
     def save_initial(self, base_task: Path) -> bytes:
         """Freeze the starter task once. Only the driver needs the project files."""
         destination = self.root / "initial.tar.gz"
-        with TemporaryDirectory() as directory:
-            task = Path(directory)
-            for name in TASK_ENTRIES:
-                source = base_task / name
-                if source.exists():
-                    copy_snapshot(source, task / name)
-            write_nop_job(task)
-            data = pack(task)
+        data = initial_snapshot(base_task)
         write_bytes(destination, data)
         return data
 
@@ -163,15 +176,6 @@ class Archive:
             task = Path(directory) / "task"
             restore_task(task, self.initial, self.best)
             write_nop_job(task)
+            # This snapshot links back to the full trial record by experiment ID.
             write_json(task / "metadata.json", {"experiment": self.best_id, "score": self.best_score})
             write_bytes(self.root / "best.tar.gz", pack(task))
-
-
-def write_nop_job(task: Path) -> None:
-    """Use Harbor's nop agent to evaluate a snapshot without editing the workspace."""
-    settings = {
-        "schema_version": 2, "tasks": [{"path": "./"}],
-        "agents": [{"name": "nop"}], "retry": {"max_retries": 0},
-        "artifacts": workspace_artifacts(task),
-    }
-    (task / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))

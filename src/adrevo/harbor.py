@@ -14,8 +14,25 @@ from harbor.models.trial.result import TrialResult
 from adrevo.archive import Archive
 
 
+def write_auxiliary_job(root: Path, settings: dict, *, timeout_sec: float) -> None:
+    """Use this task's time budget and collect only the generated answer directory."""
+    # A long optimization override would otherwise outrank task.toml.
+    settings["agents"][0]["override_timeout_sec"] = float(timeout_sec)
+    settings["agents"][0].pop("max_timeout_sec", None)
+    settings["agent_timeout_multiplier"] = 1.0
+    settings["verifier"] = {}
+    settings["verifier_timeout_multiplier"] = 1.0
+    settings["artifacts"] = ["/app/output"]
+    write_job(root, settings)
+
+
 def write_job(root: Path, settings: dict) -> None:
-    """Bind one template to the worker's temporary task and output paths."""
+    """Bind a Harbor job template to the worker's temporary task and output.
+
+    settings is the parsed job YAML. agents[0] selects the agent and model,
+    artifacts lists outputs to collect, and verifier holds job overrides.
+    We set tasks and jobs_dir here once the worker knows its local paths.
+    """
     settings.update(
         tasks=[{"path": str(root / "task")}], datasets=[], job_name="trial",
         jobs_dir=str(root / "jobs"), n_samples=1, retry={"max_retries": 0},
@@ -107,7 +124,22 @@ def read_result(jobs: Path, metadata: dict) -> None:
 
 
 def execute(root: Path, stop, metadata: dict) -> None:
-    """Keep partial outputs available for packaging when Harbor fails or is stopped."""
+    """Extend the submission metadata from Archive.metadata in place.
+
+    run_harbor records elapsed_sec, exit_code and whether we sent SIGINT
+    (interrupted). read_result adds Harbor's trial_id, agent, model, cost_usd
+    and directory, e.g. "jobs/trial/<trial-id>" relative to the tarball root.
+    An interrupted process can still have a verified result.
+
+    A verified status means rewards contains the verifier's finite metrics.
+    For example, circle packing can return {"valid": 0, "combined_score": 0}
+    for an invalid submission. workspace_valid only checks for collected
+    files. run_optimization sets score when both checks pass. Auxiliary
+    trials use rewards["reward"] for file verification and leave score None.
+
+    Missing or invalid results leave rewards as None. An exception here
+    sets status to worker_error and adds error for the driver to report.
+    """
     metadata["score"] = None
     try:
         run_harbor(root / "job.yaml", stop, metadata)
@@ -123,7 +155,12 @@ def execute(root: Path, stop, metadata: dict) -> None:
 
 
 def save_return(pending: dict, ref, metadata: dict, archive: Archive) -> None:
-    """Fetch the binary return only after the driver inspected its metadata."""
+    """Fetch the binary return only after the driver inspected its metadata.
+
+    pending maps the metadata ObjectRef to the tarball ObjectRef from the
+    same invocation. ref is the key and metadata is its resolved value.
+    Removing the pair after saving releases the batch's reference to the bytes.
+    """
     archive.save(ray.get(pending[ref]), metadata)
     del pending[ref]
 
@@ -131,8 +168,10 @@ def save_return(pending: dict, ref, metadata: dict, archive: Archive) -> None:
 def finish(pending: dict, completed: list[dict], stop, archive: Archive) -> None:
     """Cancel unfinished work, collect late results and index in submission order.
 
-    Both worker types call this on the driver in finally. A Ray failure in
-    one slot must not discard the other workers' archives.
+    completed holds metadata dictionaries for trials already saved to disk.
+    pending includes any trial whose bytes still need saving, even the trial
+    that triggered first_win. Both loops call this in finally so a failure
+    in one slot still lets the driver save the other workers' results.
     """
     errors = []
     if pending:

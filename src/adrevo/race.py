@@ -8,24 +8,31 @@ from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.coordination import coordinate
 from adrevo.harbor import Cancellation, finish, save_return
-from adrevo.optimization import OptimizationRequest, run_optimization
+from adrevo.optimization import run_optimization
 from adrevo.project import load_template
 
 
-def improves(score: float | None, incumbent: float | None, tier: Tier) -> bool:
-    """Use the same relative threshold for preemption and promotion."""
-    if score is None:
-        return False
-    if incumbent is None:
-        return True
-    gain = score - incumbent
-    return gain > 0 and gain >= tier.min_gain * abs(incumbent)
+def improves(score: float | None, incumbent: float | None) -> bool:
+    """Accept the first valid score and every strictly higher score thereafter."""
+    return score is not None and (incumbent is None or score > incumbent)
 
 
 def race(archive: Archive, tier: Tier) -> dict | None:
-    """Run one strategy per slot and return the best valid metadata record."""
+    """Return the winning trial's full metadata, or None if no score was valid.
+
+    archive.recent holds the smaller race summary also appended to archive.races.
+    Its winner field is an experiment ID and score is the winning score. Both
+    are None for an unsuccessful race. improved says whether the winner
+    established or beat the tier incumbent.
+    """
+    # 1. Plan before starting the optimization clock. Each worker gets a
+    # hypothesis to explore and can change direction during its own trial.
     strategies = coordinate(archive, tier)
+
+    # 2. Launch independent Harbor trials from the same checkpoint so one
+    # worker's edits cannot change another worker's starting conditions.
     stop = Cancellation.remote()
+    # Map metadata refs to tarball refs so ray.wait sees only the small results.
     pending = {}
     completed = []
     try:
@@ -33,29 +40,41 @@ def race(archive: Archive, tier: Tier) -> dict | None:
         for slot, (template, (text, strategy_id)) in enumerate(workers):
             metadata = archive.metadata("optimize", template, tier, slot)
             metadata["strategy_id"] = strategy_id
-            request = OptimizationRequest(
-                metadata, load_template(template), text,
-                archive.config.score_key, archive.config.valid_key,
-            )
             data_ref, meta_ref = run_optimization.remote(
-                archive.initial, archive.incumbent or archive.guidance, request, stop,
+                archive.initial,
+                archive.incumbent or archive.guidance,
+                settings=load_template(template),
+                metadata=metadata,
+                strategy=text,
+                score_key=archive.config.score_key,
+                valid_key=archive.config.valid_key,
+                stop=stop,
             )
             pending[meta_ref] = data_ref
+
+        # 3. Limit compute spent after a useful result arrives. first_win
+        # stops immediately, grace allows a short competition for a better
+        # result, and finish keeps the original deadline.
         reason = wait_for_winner(archive, tier, pending, completed)
     finally:
         # Signal cancellation before retrieving the triggering worker's bytes.
         # Include verified results which arrived while other workers shut down.
         finish(pending, completed, stop, archive)
 
-    # finish restores submission order so ties are independent of Ray timing.
+    # 4. Rank all verified, reusable submissions after teardown. The first
+    # improvement may have triggered cancellation while a better trial was
+    # finishing. Submission order breaks ties independently of Ray timing.
     valid = (record for record in completed if record["score"] is not None)
     winner = max(valid, key=lambda record: record["score"], default=None)
     score = winner["score"] if winner else None
+    # 5. Record the outcome even when no submission qualified. The next
+    # planning round sees this race and distillation sees all completed races.
+    # stop_reason records what ended the wait under the chosen stop_policy.
     archive.recent = {
         "number": len(archive.races) + 1, "campaign": archive.campaign, "tier": tier.name,
         "winner": winner["id"] if winner else None, "score": score,
-        "improved": improves(score, archive.incumbent_score, tier), "stop_reason": reason,
-        "min_gain": tier.min_gain, "stop_policy": tier.stop_policy,
+        "improved": improves(score, archive.incumbent_score),
+        "stop_reason": reason, "stop_policy": tier.stop_policy,
         "race_seconds": tier.race_seconds, "grace_seconds": tier.grace_seconds,
     }
     archive.races.append(archive.recent)
@@ -75,7 +94,7 @@ def wait_for_winner(archive: Archive, tier: Tier, pending: dict, completed: list
             return reason
         ref = ready[0]
         metadata = ray.get(ref)
-        if reason != "grace" and improves(metadata["score"], archive.incumbent_score, tier):
+        if reason != "grace" and improves(metadata["score"], archive.incumbent_score):
             if tier.stop_policy == "first_win":
                 return "first_win"
             if tier.stop_policy == "grace":

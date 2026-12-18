@@ -1,35 +1,12 @@
-"""Resolve project paths and check the task and Harbor jobs before launching trials."""
+"""Load Harbor templates and validate individual tasks and jobs."""
 
-import math
-from dataclasses import replace
 from pathlib import Path
 
 import yaml
+from harbor.constants import MAIN_SERVICE_NAME
 from harbor.models.job.config import JobConfig
-
-from adrevo.config import AdrevoConfig
-
-
-def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
-    """CLI paths are relative to the project. Direct Python calls use the cwd."""
-    def absolute(path: Path) -> Path:
-        return (root / path).resolve()
-
-    tiers = []
-    for tier in config.tiers:
-        assignments = tuple(
-            replace(a, job_yaml=absolute(a.job_yaml)) for a in tier.assignments
-        )
-        tiers.append(replace(tier, assignments=assignments))
-    generator = config.strategy_generator_yaml
-    return replace(
-        config,
-        base_task=absolute(config.base_task),
-        archive=absolute(config.archive),
-        tiers=tuple(tiers),
-        distiller_yaml=absolute(config.distiller_yaml),
-        strategy_generator_yaml=absolute(generator) if generator else None,
-    )
+from harbor.models.task.artifacts import effective_artifact_service, normalize_artifact_entries
+from harbor.models.task.config import TaskConfig
 
 
 def load_template(path: Path) -> dict:
@@ -50,51 +27,25 @@ def load_template(path: Path) -> dict:
     return job
 
 
-def validate_search(config: AdrevoConfig) -> None:
-    """Catch configuration mistakes before dispatching paid Harbor trials."""
-    if not math.isfinite(config.distillation_seconds) or config.distillation_seconds <= 0:
-        raise ValueError("Distillation timeout must be finite and positive")
-    if not config.tiers or config.coordination not in ("independent", "peer", "centralized"):
-        raise ValueError("Choose at least one tier and a supported coordination mode")
-    if config.coordination == "centralized" and not config.strategy_generator_yaml:
-        raise ValueError("Centralized coordination requires strategy_generator_yaml")
-    for name in ("max_campaigns", "max_races", "coordination_rounds"):
-        value = getattr(config, name)
-        if type(value) is not int or value < 0:
-            raise ValueError(f"{name} must be a nonnegative integer")
-    if not math.isfinite(config.coordination_seconds) or config.coordination_seconds <= 0:
-        raise ValueError("Coordination timeout must be finite and positive")
-    if not config.score_key or not config.valid_key or config.score_key == config.valid_key:
-        raise ValueError("Choose distinct score_key and valid_key rewards")
-    if not (config.base_task / "environment/app").is_dir():
+def validate_base_task(task: Path) -> None:
+    """Check the benchmark once before creating a search archive."""
+    if not (task / "environment/app").is_dir():
         raise ValueError("Place the initial workspace in environment/app/")
-    for folder in ("environment", "tests", "solution"):
-        if config.archive.is_relative_to(config.base_task / folder):
-            raise ValueError(f"The archive must be outside the task's {folder} directory")
     for name in ("instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"):
-        if not (config.base_task / name).is_file():
-            raise ValueError(f"Missing base task file {config.base_task / name}")
+        if not (task / name).is_file():
+            raise ValueError(f"Missing base task file {task / name}")
 
-    # The same YAML can fill many slots across tiers. Validate each file
-    # once, including the distiller even if only the first tier is configured.
-    templates = {config.distiller_yaml}
-    if config.coordination == "centralized":
-        templates.add(config.strategy_generator_yaml)
-    for tier in config.tiers:
-        if not tier.name or Path(tier.name).name != tier.name or not tier.assignments:
-            raise ValueError("Each tier needs a simple name and at least one assignment")
-        if tier.stop_policy not in ("first_win", "grace", "finish"):
-            raise ValueError(f"Unknown stop policy for {tier.name}")
-        limits = (tier.race_seconds, tier.grace_seconds, tier.min_gain)
-        if any(not math.isfinite(v) or v < 0 for v in limits) or not tier.race_seconds:
-            raise ValueError(f"Invalid deadline, grace period or gain for {tier.name}")
-        counts = [tier.failed_races, *(a.copies for a in tier.assignments)]
-        if any(type(n) is not int or n < 1 for n in counts):
-            raise ValueError(f"{tier.name} needs positive integer failure and copy counts")
-        templates.update(a.job_yaml for a in tier.assignments)
-
-    for path in templates:
-        validate_job(path)
+    # Every optimizer and nop snapshot relies on the same collected workspace.
+    path = task / "task.toml"
+    config = TaskConfig.model_validate_toml(path.read_text())
+    for artifact in normalize_artifact_entries(config.artifacts):
+        if effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
+            continue
+        if artifact.source.rstrip("/") == "/app":
+            if artifact.destination not in (None, "app"):
+                raise ValueError(f"{path} must collect /app at artifacts/app")
+            return
+    raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
 
 
 def validate_job(path: Path) -> None:

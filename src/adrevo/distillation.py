@@ -1,17 +1,8 @@
 """Distill the full race history into AGENTS.md for the next fresh tier."""
 
 from adrevo.archive import Archive
-from adrevo.auxiliary import auxiliary_request, run_all
+from adrevo.auxiliary import run_all
 from adrevo.evidence import package_evidence
-
-
-DISTILLATION_PROMPT = """Read the objective, starter workspace in app/, any prior
-AGENTS.md and the archived experiments. Write a self-contained AGENTS.md for
-a new agent starting from the original code. Preserve useful prior knowledge.
-Extract verified techniques, correctness invariants, failures, conditions,
-bottlenecks and architectural limitations. Distinguish evidence from hypotheses.
-Cite experiment IDs and include useful code snippets where justified.
-An unfinished trial provides no verdict on its hypothesis."""
 
 
 def distill(archive: Archive) -> None:
@@ -19,8 +10,13 @@ def distill(archive: Archive) -> None:
     template = archive.config.distiller_yaml
     metadata = archive.metadata("distill", template)
     metadata["races"] = [r["number"] for r in archive.races]
-    request = auxiliary_request(archive, template, metadata, DISTILLATION_PROMPT, "AGENTS.md")
+    # Look across tiers and campaigns for techniques that worked repeatedly
+    # and constraints that earlier agents discovered. Include losing trials
+    # so future workers can avoid repeating expensive dead ends.
     evidence = package_evidence(archive, archive.races)
-    run_all(archive, [request], evidence)
+    run_all(archive, [(template, metadata)], evidence)
+
+    # Keep the complete trial for provenance. When a new tier begins,
+    # restore_task copies only its AGENTS.md into the starter workspace.
     archive.guidance = archive.load(metadata["id"])
     archive.guidance_id = metadata["id"]

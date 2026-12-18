@@ -7,9 +7,7 @@ to Ray as a separate return value for quick access to the verifier score.
 """
 
 import json
-import shutil
 import tarfile
-import tomllib
 from io import BytesIO
 from pathlib import Path
 
@@ -20,6 +18,7 @@ TASK_ENTRIES = ("instruction.md", "task.toml", "environment", "tests", "solution
 
 
 def write_json(path: Path, data: dict) -> None:
+    """Write JSON to a sibling temporary file, then replace the destination atomically."""
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
     temp.replace(path)
@@ -61,63 +60,38 @@ def read_text(data: bytes, path: str) -> str:
 
 
 def read_metadata(data: bytes) -> dict:
+    """Read the JSON record embedded in a trial or best.tar.gz snapshot.
+
+    Trial records include the submission and result fields documented in
+    Archive.metadata and harbor.execute. The best snapshot contains just
+    experiment and score. The initial task has no metadata file.
+    """
     return json.loads(read_text(data, "metadata.json"))
 
 
 def extract_task(data: bytes, destination: Path) -> None:
     """Restore only the original task, excluding results and replay settings."""
-    _extract(data, destination, Path("."))
+    extract_tree(data, destination, task_only=True)
 
 
 def extract_artifact(data: bytes, source: str, destination: Path) -> None:
     """Use the embedded directory to restore an artifact without an external index."""
     directory = read_metadata(data)["directory"]
-    _extract(data, destination, Path(directory) / "artifacts" / source.lstrip("/"))
+    extract_tree(data, destination, Path(directory) / "artifacts" / source.lstrip("/"))
 
 
-def _extract(data: bytes, destination: Path, prefix: Path) -> None:
+def extract_tree(
+    data: bytes, destination: Path, prefix: Path = Path("."), *, task_only: bool = False,
+) -> None:
+    """Restore regular files below prefix, optionally limiting the root to task inputs."""
     destination.mkdir(parents=True)
     with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
         for member in tar:
             name = Path(member.name)
             if name.is_absolute() or ".." in name.parts or not name.is_relative_to(prefix):
                 continue
-            if prefix == Path(".") and (not name.parts or name.parts[0] not in TASK_ENTRIES):
+            if task_only and (not name.parts or name.parts[0] not in TASK_ENTRIES):
                 continue
             relative = name.relative_to(prefix)
             if relative.parts and (member.isfile() or member.isdir()):
                 tar.extract(member.replace(name=str(relative)), destination, filter="data")
-
-
-def restore_task(task: Path, initial: bytes, source: bytes | None) -> None:
-    """The initial task always supplies the objective, Dockerfile and verifier."""
-    extract_task(initial, task)
-    if source is None:
-        return
-
-    app = task / "environment" / "app"
-    metadata = read_metadata(source)
-    if metadata["kind"] == "optimize":
-        # Replace the entire workspace so deleted files stay deleted.
-        shutil.rmtree(app)
-        extract_artifact(source, "/app", app)
-        if not any(app.iterdir()):
-            raise ValueError(f"Missing workspace in {metadata['id']}")
-    elif metadata["kind"] == "distill":
-        # A fresh tier inherits the distilled guidance alongside the original code.
-        path = f"{metadata['directory']}/artifacts/app/output/AGENTS.md"
-        (app / "AGENTS.md").write_text(read_text(source, path))
-    else:
-        raise ValueError(f"Unexpected starting experiment {metadata['id']}")
-
-
-def workspace_artifacts(task: Path, requested: list | None = None) -> list[str]:
-    """Respect exclusions on a task-defined /app artifact."""
-    artifacts = tomllib.loads((task / "task.toml").read_text()).get("artifacts", [])
-    for entry in artifacts + (requested or []):
-        source = entry if isinstance(entry, str) else entry["source"]
-        if source.rstrip("/") == "/app":
-            if isinstance(entry, dict) and entry.get("destination") not in (None, "app"):
-                raise ValueError("The /app workspace must be collected at artifacts/app")
-            return []
-    return ["/app"]

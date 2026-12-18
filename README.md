@@ -21,6 +21,18 @@ The full [example configuration](examples/circle_packing/config.py) includes Cod
 uv run adrevo run examples/circle_packing --coordination peer --verbose
 ```
 
+## Harbor tasks
+
+The [five builders and inline prompts](src/adrevo/tasks.py) define what the agent receives. Auxiliary tasks copy `task/environment/input/` to `/app/input/`. Each includes `objective.md` and `app/`. Planning tasks also include `recent-race/` when evidence is available.
+
+| Task | Additional inputs | Collected output |
+| --- | --- | --- |
+| `optimization` | Original benchmark, strategy and optional starting score | `/app` |
+| `proposal` | Common planning inputs | `/app/output/strategy.md` |
+| `negotiation` | `proposals.json` keyed by worker ID | `/app/output/strategy.md` |
+| `portfolio` | `workers.json` in assignment order | `/app/output/strategies.json` |
+| `distillation` | `history/` with race outcomes and evidence | `/app/output/AGENTS.md` |
+
 ## Configure a search
 
 Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Workers bind each template to a private task and output directory with one sample and zero retries.
@@ -35,11 +47,20 @@ Choose one coordination policy for the run.
 
 ## What evolves
 
-Put the starter workspace in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. An agent can add, change or delete files there, including an optional `AGENTS.md`. Harbor collects `/app` when the trial ends. The [example task](examples/circle_packing/task.toml) excludes generated results, virtual environments and caches. Archives keep regular files and directories only.
+Put the starter workspace in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. An agent can add, change or delete files there, including an optional `AGENTS.md`.
+
+Declare the workspace in the benchmark's `task.toml` so every optimizer and nop snapshot collects it at `artifacts/app/`.
+
+```toml
+[[artifacts]]
+source = "/app"
+```
+
+`adrevo run` checks this declaration before starting Ray. A job YAML alone cannot supply it. The [example task](examples/circle_packing/task.toml) excludes generated results, virtual environments and caches. Archives keep regular files and directories only.
 
 Each race starts all optimizers from the same workspace and gives each its assigned strategy. The verifier writes numeric rewards to `/logs/verifier/reward.json`. Adrevo requires `valid_key` equal to 1 and maximizes the finite value at `score_key`. Circle packing uses `valid` and `combined_score`.
 
-The first valid submission establishes the tier incumbent. A strictly better score with a gain of at least `min_gain * abs(incumbent_score)` advances it. The next race **replaces** `environment/app/` with the incumbent's collected workspace, so deleted files stay deleted. The original task still supplies the Dockerfile, objective and trusted tests. The global best retains even smaller gains.
+The first valid winner establishes the tier incumbent. Any strictly higher score replaces it and resets the consecutive failure count. Ties count as misses. The next race **replaces** `environment/app/` with the incumbent's collected workspace, so deleted files stay deleted. The original task still supplies the Dockerfile, objective and trusted tests. The global best tracks the highest verified score across all tiers.
 
 The race deadline starts after coordination and submission. Workers finish packaging before Ray makes their results available. The driver checks each score before fetching its tarball. On the first qualifying result, `first_win` requests immediate interruption, `grace` shortens the deadline to at most the grace interval, and `finish` keeps the original deadline. The driver waits for Harbor teardown and ranks verified submissions that finished during shutdown too.
 
@@ -98,13 +119,18 @@ Follow [run_optimization](src/adrevo/optimization.py) or [run_auxiliary](src/adr
 
 Both workers take compressed inputs as top-level `bytes` arguments and return two Ray references from one invocation. The driver waits on the metadata reference first. With `first_win`, it signals cancellation before fetching the qualifying tarball. Running workers send [Harbor](src/adrevo/harbor.py) SIGINT and wait for teardown. The driver saves each tarball unchanged and indexes the results in worker order, including verified submissions completed during shutdown.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, incumbent, global best and latest distillation as bytes. History contains metadata keyed by experiment ID. [Task restoration](src/adrevo/experiment.py) reconstructs the next workspace from the initial task and one optional tarball. For planning and distillation, the driver packages [selected evidence](src/adrevo/evidence.py) separately. Budget memory for active tarballs, concurrent results and the growing evidence bundle. Passing bytes directly can duplicate large inputs across submissions.
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, incumbent, global best and latest distillation as bytes. History contains metadata keyed by experiment ID. [Task restoration](src/adrevo/tasks.py) reconstructs the next workspace from the initial task and one optional tarball. For planning and distillation, the driver packages [selected evidence](src/adrevo/evidence.py) separately. Budget memory for active tarballs, concurrent results and the growing evidence bundle. Passing bytes directly can duplicate large inputs across submissions.
 
 With Ray initialized, call the Python entry point using your project configuration.
 
 ```python
+from pathlib import Path
+
+from adrevo.cli import resolve_paths, validate_search
 from adrevo.search import search
 
+config = resolve_paths(config, Path.cwd())  # Use the project root for relative paths.
+validate_search(config)
 archive = search(config)
 if archive.best_id is not None:
     print(archive.best_score, archive.path(archive.best_id))

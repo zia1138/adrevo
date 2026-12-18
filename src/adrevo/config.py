@@ -26,11 +26,9 @@ class Tier:
     race_seconds: float = 3600
     grace_seconds: float = 300
     stop_policy: Literal["first_win", "grace", "finish"] = "grace"
-    # Count consecutive races without a qualifying gain, including races
+    # Count consecutive races without a score improvement, including races
     # where no worker returned a valid implementation.
     failed_races: int = 2
-    # At a score of 200, a min_gain of 0.01 requires a score of at least 202.
-    min_gain: float = 0.01
 
     def workers(self) -> list[Path]:
         """Keep slot order stable from proposals through archived results."""

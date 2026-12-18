@@ -1,5 +1,6 @@
 """Load the project's Python configuration and run Harbor evolution on Ray."""
 
+import math
 import runpy
 import signal
 from contextlib import contextmanager
@@ -9,9 +10,10 @@ from pathlib import Path
 import questionary
 import ray
 import typer
+import yaml
 
 from adrevo.config import AdrevoConfig
-from adrevo.project import resolve_paths
+from adrevo.project import validate_base_task, validate_job
 from adrevo.search import search
 
 app = typer.Typer()
@@ -20,6 +22,71 @@ app = typer.Typer()
 @app.callback()
 def main() -> None:
     """Evolve Harbor tasks with Ray."""
+
+
+def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
+    """Resolve task, archive and job paths relative to the supplied project root."""
+    def absolute(path: Path) -> Path:
+        return (root / path).resolve()
+
+    tiers = []
+    for tier in config.tiers:
+        assignments = tuple(
+            replace(a, job_yaml=absolute(a.job_yaml)) for a in tier.assignments
+        )
+        tiers.append(replace(tier, assignments=assignments))
+    generator = config.strategy_generator_yaml
+    return replace(
+        config,
+        base_task=absolute(config.base_task),
+        archive=absolute(config.archive),
+        tiers=tuple(tiers),
+        distiller_yaml=absolute(config.distiller_yaml),
+        strategy_generator_yaml=absolute(generator) if generator else None,
+    )
+
+
+def validate_search(config: AdrevoConfig) -> None:
+    """Catch configuration mistakes before dispatching paid Harbor trials."""
+    if not math.isfinite(config.distillation_seconds) or config.distillation_seconds <= 0:
+        raise ValueError("Distillation timeout must be finite and positive")
+    if not config.tiers or config.coordination not in ("independent", "peer", "centralized"):
+        raise ValueError("Choose at least one tier and a supported coordination mode")
+    if config.coordination == "centralized" and not config.strategy_generator_yaml:
+        raise ValueError("Centralized coordination requires strategy_generator_yaml")
+    for name in ("max_campaigns", "max_races", "coordination_rounds"):
+        value = getattr(config, name)
+        if type(value) is not int or value < 0:
+            raise ValueError(f"{name} must be a nonnegative integer")
+    if not math.isfinite(config.coordination_seconds) or config.coordination_seconds <= 0:
+        raise ValueError("Coordination timeout must be finite and positive")
+    if not config.score_key or not config.valid_key or config.score_key == config.valid_key:
+        raise ValueError("Choose distinct score_key and valid_key rewards")
+    validate_base_task(config.base_task)
+    for folder in ("environment", "tests", "solution"):
+        if config.archive.is_relative_to(config.base_task / folder):
+            raise ValueError(f"The archive must be outside the task's {folder} directory")
+
+    # The same YAML can fill many slots across tiers. Validate each file
+    # once, including the distiller even if only the first tier is configured.
+    templates = {config.distiller_yaml}
+    if config.coordination == "centralized":
+        templates.add(config.strategy_generator_yaml)
+    for tier in config.tiers:
+        if not tier.name or Path(tier.name).name != tier.name or not tier.assignments:
+            raise ValueError("Each tier needs a simple name and at least one assignment")
+        if tier.stop_policy not in ("first_win", "grace", "finish"):
+            raise ValueError(f"Unknown stop policy for {tier.name}")
+        limits = (tier.race_seconds, tier.grace_seconds)
+        if any(not math.isfinite(v) or v < 0 for v in limits) or not tier.race_seconds:
+            raise ValueError(f"Invalid deadline or grace period for {tier.name}")
+        counts = [tier.failed_races, *(a.copies for a in tier.assignments)]
+        if any(type(n) is not int or n < 1 for n in counts):
+            raise ValueError(f"{tier.name} needs positive integer failure and copy counts")
+        templates.update(a.job_yaml for a in tier.assignments)
+
+    for path in templates:
+        validate_job(path)
 
 
 def _load_project_config(
@@ -134,6 +201,13 @@ def run(
         settings.archive = results_dir.resolve() / task_dir.name
     if settings.archive.exists():
         raise typer.BadParameter(f"Results directory already exists: {settings.archive}")
+
+    # Check the benchmark and all jobs selected by the CLI overrides before
+    # connecting to Ray or creating the run directory.
+    try:
+        validate_search(settings)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise typer.BadParameter(f"Cannot start search. {exc}") from exc
 
     with _ray_session(ray_address, ray_debug):
         typer.echo(f"Archive: {settings.archive}")

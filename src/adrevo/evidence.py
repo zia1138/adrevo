@@ -1,7 +1,6 @@
 """The driver selects trial evidence and sends one compressed snapshot via Ray."""
 
 import tarfile
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -10,7 +9,12 @@ from adrevo.experiment import pack, write_json
 
 
 def package_evidence(archive: Archive, outcomes: list[dict]) -> bytes:
-    """Package only the requested race outputs. Never recursively include old tasks."""
+    """Join race summaries to trial metadata by the run-wide race number.
+
+    Each summary in outcomes has a number. Every planning or optimization
+    record with a matching race contributes evidence, including losing
+    attempts. Distillation records span multiple races and have no race key.
+    """
     numbers = {race["number"] for race in outcomes}
     with TemporaryDirectory(prefix="adrevo-evidence-") as directory:
         dest = Path(directory)
@@ -34,9 +38,3 @@ def package_evidence(archive: Archive, outcomes: list[dict]) -> bytes:
                         continue
                     tar.extract(member.replace(name=relative), dest / name, filter="data")
         return pack(dest)
-
-
-def extract_evidence(data: bytes, destination: Path) -> None:
-    """Unpack planning inputs inside the worker's generated task."""
-    with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
-        tar.extractall(destination, filter="data")
