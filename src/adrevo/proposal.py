@@ -9,62 +9,12 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor
+from adrevo import harbor, tarball
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.harbor import HarborTempDir
-from adrevo.tarball import extract_tree, package_trial, read_text
+from adrevo.records import TrialMetadata
 
 OUTPUT = "strategy.md"
-
-
-def build_proposal(
-    root: Path, snapshot: bytes, evidence: bytes | None,
-    *, image: str, timeout_sec: float,
-) -> None:
-    """Collect one independent hypothesis in /app/output/strategy.md.
-
-    environment/input/
-        objective.md
-        app/
-        recent-race/         optional evidence from the preceding race
-    """
-    inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(read_text(snapshot, "instruction.md"))
-    extract_tree(snapshot, inputs / "app", Path("environment/app"))
-    if evidence is not None:
-        extract_tree(evidence, inputs / "recent-race")
-
-    prompt = """Read objective.md, the app/ workspace, any AGENTS.md and recent-race/
-if present. Independently propose a promising engineering strategy. Briefly
-explain the hypothesis, likely benefit and first experiment."""
-    harbor.write_dockerfile(root, image)
-    harbor.write_task_config(root, timeout_sec)
-    harbor.write_instruction(root, prompt, output=OUTPUT)
-    harbor.write_file_verifier(root, output=OUTPUT)
-
-
-@ray.remote(num_cpus=1, max_retries=0, num_returns=2)
-def run_proposal(
-    snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: dict, image: str, timeout_sec: float,
-) -> tuple[bytes, dict]:
-    """Build and run one proposal, then package it before cleanup."""
-    breakpoint()
-    with HarborTempDir(prefix="adrevo-propose-") as root:
-        build_proposal(
-            root, snapshot, evidence,
-            image=image, timeout_sec=timeout_sec,
-        )
-        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
-        harbor.execute(root, metadata)
-        return package_trial(root, metadata), metadata
-
-
-def read_proposal(archive: Archive, metadata: dict) -> str:
-    """Require a verified, nonblank strategy.md."""
-    return harbor.read_verified_file(archive.load(metadata["id"]), metadata, OUTPUT)
 
 
 def propose(
@@ -90,3 +40,52 @@ def propose(
     records = archive.save_trials(harbor.collect_trials(trials))
 
     return [(read_proposal(archive, record), record["id"]) for record in records]
+
+
+@ray.remote(num_cpus=1, max_retries=0, num_returns=2)
+def run_proposal(
+    snapshot: bytes, evidence: bytes | None,
+    *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
+) -> tuple[bytes, TrialMetadata]:
+    """Build and run one proposal, then package it before cleanup."""
+    breakpoint()
+    with harbor.temp_dir(prefix="adrevo-propose-") as root:
+        build_proposal(
+            root, snapshot, evidence,
+            image=image, timeout_sec=timeout_sec,
+        )
+        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
+        harbor.execute(root, metadata)
+        return tarball.package_trial(root, metadata), metadata
+
+
+def build_proposal(
+    root: Path, snapshot: bytes, evidence: bytes | None,
+    *, image: str, timeout_sec: float,
+) -> None:
+    """Collect one independent hypothesis in /app/output/strategy.md.
+
+    environment/input/
+        objective.md
+        app/
+        recent-race/         optional evidence from the preceding race
+    """
+    inputs = root / "environment" / "input"
+    inputs.mkdir(parents=True)
+    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
+    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    if evidence is not None:
+        tarball.extract_tree(evidence, inputs / "recent-race")
+
+    prompt = """Read objective.md, the app/ workspace, any AGENTS.md and recent-race/
+if present. Independently propose a promising engineering strategy. Briefly
+explain the hypothesis, likely benefit and first experiment."""
+    harbor.write_dockerfile(root, image)
+    harbor.write_task_config(root, timeout_sec)
+    harbor.write_instruction(root, prompt, output=OUTPUT)
+    harbor.write_file_verifier(root, output=OUTPUT)
+
+
+def read_proposal(archive: Archive, metadata: TrialMetadata) -> str:
+    """Require a verified, nonblank strategy.md."""
+    return harbor.read_verified_file(archive.load_trial(metadata["id"]), metadata, OUTPUT)

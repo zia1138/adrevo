@@ -12,9 +12,37 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor
-from adrevo.harbor import HarborTempDir
-from adrevo.tarball import extract_task, package_trial
+from adrevo import harbor, tarball
+from adrevo.records import TrialMetadata
+
+
+@ray.remote(num_cpus=1, max_retries=0, num_returns=2)
+def run_optimization(
+    snapshot: bytes,
+    *,
+    settings: dict,
+    metadata: TrialMetadata,
+    strategy: str,
+    score_key: str,
+    valid_key: str,
+    stop,
+) -> tuple[bytes, TrialMetadata]:
+    """Only a verified implementation with a collected workspace can seed a race."""
+    with harbor.temp_dir(prefix="adrevo-optimize-") as root:
+        # Every worker sees the same code and guidance but its own strategy.
+        build_optimization(
+            root, snapshot,
+            strategy=strategy, parent_score=metadata.get("parent_score"),
+        )
+
+        # Harbor lets the agent experiment locally, then runs the task's
+        # verifier to judge the final submission on the common objective.
+        harbor.write_job(root, settings)
+        harbor.execute_race_trial(root, metadata, stop)
+
+        # Preserve unsuccessful trials too, so later planners can learn from them.
+        metadata["score"] = read_optimization(metadata, score_key, valid_key)
+        return tarball.package_trial(root, metadata), metadata
 
 
 def build_optimization(
@@ -32,7 +60,7 @@ def build_optimization(
         tests/               original trusted verifier
         solution/            original reference solution, when present
     """
-    extract_task(snapshot, root)
+    tarball.extract_task(snapshot, root)
     instruction = root / "instruction.md"
     target = (
         f"The verified starting score is {parent_score}."
@@ -52,36 +80,7 @@ validate and score the final submission.
 """)
 
 
-@ray.remote(num_cpus=1, max_retries=0, num_returns=2)
-def run_optimization(
-    snapshot: bytes,
-    *,
-    settings: dict,
-    metadata: dict,
-    strategy: str,
-    score_key: str,
-    valid_key: str,
-    stop,
-) -> tuple[bytes, dict]:
-    """Only a verified implementation with a collected workspace can seed a race."""
-    with HarborTempDir(prefix="adrevo-optimize-") as root:
-        # Every worker sees the same code and guidance but its own strategy.
-        build_optimization(
-            root, snapshot,
-            strategy=strategy, parent_score=metadata["parent_score"],
-        )
-
-        # Harbor lets the agent experiment locally, then runs the task's
-        # verifier to judge the final submission on the common objective.
-        harbor.write_job(root, settings)
-        harbor.execute_race_trial(root, metadata, stop)
-
-        # Preserve unsuccessful trials too, so later planners can learn from them.
-        metadata["score"] = read_optimization(metadata, score_key, valid_key)
-        return package_trial(root, metadata), metadata
-
-
-def read_optimization(metadata: dict, score_key: str, valid_key: str) -> float | None:
+def read_optimization(metadata: TrialMetadata, score_key: str, valid_key: str) -> float | None:
     """Return the verified score only when the implementation can be restored."""
     rewards = metadata.get("rewards") or {}
     if not metadata.get("workspace_valid") or rewards.get(valid_key) != 1:

@@ -18,8 +18,9 @@ from collections.abc import Iterable
 from itertools import count
 from pathlib import Path
 
+from adrevo import tarball
 from adrevo.config import AdrevoConfig, Tier
-from adrevo.tarball import initial_snapshot, read_file, winning_snapshot, with_agents_md, write_json
+from adrevo.records import RaceSummary, TrialKind, TrialMetadata
 
 
 def write_bytes(path: Path, data: bytes) -> None:
@@ -42,7 +43,7 @@ class Archive:
 
         winner_id = archive.race_history[-1]["winner"]
         if winner_id is not None:
-            rewards = archive.trial_history[winner_id]["rewards"]
+            rewards = archive.trial_history[winner_id].get("rewards")
 
     The starter, incumbent and global best are standalone task snapshots.
     Complete trials, including distillations, stay in trials/ on disk.
@@ -55,9 +56,9 @@ class Archive:
         (self.root / "trials").mkdir()
 
         self.sequence = count(1)  # Next trial number in submission order.
-        self.trial_history: dict[str, dict] = {}  # Adrevo trial ID to trial metadata.
-        self.race_history: list[dict] = []  # Completed race summaries across all tiers.
-        self.recent_race: dict | None = None  # Last race since restart, even across tier changes.
+        self.trial_history: dict[str, TrialMetadata] = {}  # Adrevo trial ID to trial metadata.
+        self.race_history: list[RaceSummary] = []  # Completed race summaries across all tiers.
+        self.recent_race: RaceSummary | None = None  # Last race since restart, even across tier changes.
 
         # Each worker receives one ready-to-use benchmark snapshot.
         self.initial = self.save_initial(config.base_task)  # Immutable starter task.
@@ -85,8 +86,8 @@ class Archive:
         """
         if self.incumbent is self.initial:
             return self.initial
-        agents_md = read_file(self.incumbent, "environment/app/AGENTS.md")
-        return with_agents_md(self.initial, agents_md)
+        agents_md = tarball.read_file(self.incumbent, "environment/app/AGENTS.md")
+        return tarball.with_agents_md(self.initial, agents_md)
 
     def reset_implementation(self) -> None:
         """Discard implementation changes while retaining AGENTS.md and the global best."""
@@ -95,27 +96,43 @@ class Archive:
         self.incumbent_id = None
         self.recent_race = None
 
-    def promote(self, winner: dict, *, new_best: bool) -> None:
-        """Build the next task once on the driver, before any worker sees it."""
-        trial_id = winner["id"]
-        self.incumbent = winning_snapshot(self.initial, self.load(trial_id), winner)
+    def record_race(self, result: RaceSummary) -> None:
+        """Keep the same summary for recent planning and full search history."""
+        self.race_history.append(result)
+        self.recent_race = result
+
+    def update_agents_md(self, text: str, *, trial_id: str) -> None:
+        """Install guidance and link its trial to the race that requested it."""
+        self.incumbent = tarball.with_agents_md(self.incumbent, text.encode())
+        if self.recent_race is not None:
+            self.recent_race["distillation_id"] = trial_id
+
+    def promote(self, trial_id: str) -> None:
+        """Adopt the winning implementation and publish it if it beats the global best."""
+        winner = self.trial_history[trial_id]
+        score = winner["score"]
+        if score is None:
+            raise ValueError(f"Cannot promote unscored trial {trial_id}")
+
+        self.incumbent = tarball.winning_snapshot(self.initial, self.load_trial(trial_id), winner)
         self.incumbent_id = trial_id
-        if new_best:
+        best_score = self.best_score
+        if best_score is None or score > best_score:
             self.best = self.incumbent
             self.best_id = trial_id
             write_bytes(self.root / "best.tar.gz", self.best)
 
     def create_metadata(
-        self, kind: str, template: Path, tier: Tier | None = None,
-        slot: int = 0, round_no: int | None = None,
-    ) -> dict:
+        self, kind: TrialKind, template: Path, tier: Tier | None = None,
+        worker_id: int = 0, round_number: int | None = None,
+    ) -> TrialMetadata:
         """Allocate a new trial ID and create the trial record before submission.
 
         id is the Adrevo trial ID and filename stem, e.g. "000042-optimize".
-        Harbor's own UUID is recorded separately as trial_id when available.
+        Harbor's own UUID is recorded separately as harbor_trial_id when available.
         kind is propose, negotiate, portfolio, optimize or distill. job_template
         names the YAML file and coordination records the run-wide policy.
-        worker is the zero-based slot within a batch. round is the zero-based
+        worker_id is the zero-based slot. round_number is the zero-based
         negotiation round or None for other kinds.
 
         Race trials also carry a one-based race number,
@@ -126,36 +143,38 @@ class Archive:
         Distillation spans multiple races and adds their numbers as races.
         The worker adds the Harbor result fields before packaging.
         """
-        record = {
+        record: TrialMetadata = {
             "id": f"{next(self.sequence):06d}-{kind}", "kind": kind,
             "job_template": template.name, "coordination": self.config.coordination,
-            "worker": slot, "round": round_no,
+            "worker_id": worker_id, "round_number": round_number, "score": None,
         }
         if tier is not None:
-            record.update(
-                tier=tier.name, race=len(self.race_history) + 1,
-                parent_id=self.incumbent_id, parent_score=self.incumbent_score,
-            )
+            record["tier"] = tier.name
+            record["race"] = len(self.race_history) + 1
+            record["parent_id"] = self.incumbent_id
+            record["parent_score"] = self.incumbent_score
         return record
 
-    def path(self, trial_id: str) -> Path:
+    def trial_path(self, trial_id: str) -> Path:
         return self.root / "trials" / f"{trial_id}.tar.gz"
 
-    def load(self, trial_id: str) -> bytes:
-        return self.path(trial_id).read_bytes()
+    def load_trial(self, trial_id: str) -> bytes:
+        return self.trial_path(trial_id).read_bytes()
 
-    def save_trial(self, data: bytes, metadata: dict) -> None:
+    def save_trial(self, data: bytes, metadata: TrialMetadata) -> None:
         """Write the returned bytes unchanged. Retain only the separate metadata."""
-        write_bytes(self.path(metadata["id"]), data)
+        write_bytes(self.trial_path(metadata["id"]), data)
         self.trial_history[metadata["id"]] = metadata
 
-    def save_trials(self, results: Iterable[tuple[bytes, dict]]) -> list[dict]:
+    def save_trials(
+        self, results: Iterable[tuple[bytes, TrialMetadata]],
+    ) -> list[TrialMetadata]:
         """Persist plain (tarball, metadata) pairs and return records in input order.
 
         Keep consuming results after a write failure. If the producer raises,
         the index still includes every trial successfully saved so far.
         """
-        completed = []
+        completed: list[TrialMetadata] = []
         errors = []
         try:
             for data, metadata in results:
@@ -180,7 +199,7 @@ class Archive:
         best identifies the highest scoring optimization across all tiers.
         Each race that triggered distillation records its distillation_id.
         """
-        write_json(self.root / "search.json", {
+        tarball.write_json(self.root / "search.json", {
             "best": self.best_id, "best_score": self.best_score,
             "incumbent": self.incumbent_id,
             "races": self.race_history,
@@ -189,6 +208,6 @@ class Archive:
     def save_initial(self, base_task: Path) -> bytes:
         """Freeze the starter task once. Only the driver needs the project files."""
         destination = self.root / "initial.tar.gz"
-        data = initial_snapshot(base_task)
+        data = tarball.initial_snapshot(base_task)
         write_bytes(destination, data)
         return data

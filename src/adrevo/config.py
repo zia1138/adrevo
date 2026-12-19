@@ -9,38 +9,41 @@ from typing import Literal
 class Assignment:
     """Allocate this many parallel worker slots to a reusable Harbor job."""
 
-    job_yaml: Path
-    copies: int
+    job_yaml: Path  # Harbor JobConfig YAML defining one agent and its settings.
+    copies: int  # Number of parallel workers using this job in each race.
 
 
 @dataclass(frozen=True)
 class Transition:
     """Choose the next worker group and independently update guidance or code."""
 
-    tier: str  # Name the current tier to stay with the same workers.
-    distill: bool = False  # Write new AGENTS.md from all completed races.
-    restart: bool = False  # Return to starter code, keeping the active AGENTS.md.
+    tier: str  # Next tier by name. Use the current name to stay in this tier.
+    distill: bool = False  # Update AGENTS.md from all races before any restart.
+    # Restore the starter code and clear its score, keeping the latest AGENTS.md.
+    restart: bool = False
 
 
 @dataclass(frozen=True)
 class Tier:
-    """Run a group of workers with its own race limits and transitions.
+    """Run a group of workers with its own race limits and transitions."""
 
-    A first win can end the race immediately, shorten the remaining time to
-    grace_seconds, or leave the original deadline in place (finish).
-    """
+    name: str  # Unique name used by start_tier and transitions.
+    assignments: tuple[Assignment, ...]  # Jobs in worker order, expanded by copies.
 
-    name: str
-    assignments: tuple[Assignment, ...]
-    on_progress: Transition  # Triggered by any strict incumbent improvement.
-    # Consecutive stalls within a tier advance this sequence, repeating
-    # its last action. Progress or a change of tier resets the sequence.
+    # Take this transition on the first valid score or a strict improvement
+    # over the current implementation, even if the global best is higher.
+    on_progress: Transition
+    # Each streak of failed_races advances one step, repeating the last step
+    # once exhausted. Progress or a tier change resets the sequence.
     on_stagnation: tuple[Transition, ...]
-    race_seconds: float = 3600
-    grace_seconds: float = 300
+
+    race_seconds: float = 3600  # Optimization time budget after coordination.
+    grace_seconds: float = 300  # Extra time after a win, capped by the race deadline.
+    # On the first improvement, request a stop immediately (first_win), allow
+    # up to grace_seconds (grace), or keep the original deadline (finish).
     stop_policy: Literal["first_win", "grace", "finish"] = "grace"
-    # Count consecutive races without a score improvement, including races
-    # where no worker returned a valid implementation.
+    # Consecutive races without improvement needed to trigger stagnation.
+    # Ties, lower scores and races with no valid result all count.
     failed_races: int = 2
 
     def workers(self) -> list[Path]:
@@ -56,27 +59,27 @@ class AdrevoConfig:
     the tuple has no effect on which jobs run.
     """
 
-    # base_task contains the Harbor task with its starter code in environment/app.
-    # archive is a new directory on the driver. Ray transports the task and results.
-    base_task: Path
-    archive: Path
+    base_task: Path  # Harbor task root with starter files in environment/app/.
+    archive: Path  # New directory on the driver for trial bundles and search state.
 
-    start_tier: str
-    tiers: tuple[Tier, ...]
-    distiller_yaml: Path
-    distillation_seconds: float = 900
-    # Count races across all transitions, including self-loops and restarts.
+    start_tier: str  # Name of the tier that runs the first race.
+    tiers: tuple[Tier, ...]  # All worker groups and their transition rules.
+    distiller_yaml: Path  # Harbor job that turns race history into AGENTS.md.
+    distillation_seconds: float = 900  # Agent time limit per distillation trial.
+    # Total race budget across all tiers and restarts. A race can run many trials.
     max_races: int = 100
 
-    # Every tier uses the same strategy coordination policy.
+    # All tiers use one policy. Independent workers propose their own strategies,
+    # peers then revise proposals together, and a centralized agent plans all slots.
     coordination: Literal["independent", "peer", "centralized"] = "peer"
-    # Only peer mode negotiates. Each round follows the initial proposals.
+    # Peer revision rounds after initial proposals. Skipped for a single worker.
     coordination_rounds: int = 2
     # Agent time limit for each planning trial, separate from race_seconds.
     coordination_seconds: float = 120
-    strategy_generator_yaml: Path | None = None  # Only used in centralized mode.
+    # Harbor job that proposes one strategy per worker. Required in centralized mode.
+    strategy_generator_yaml: Path | None = None
+    # Docker base image for planning and distillation. Optimization uses base_task.
     auxiliary_image: str = "python:3.12-bookworm"
 
-    # Accept /app with valid_key == 1 and maximize score_key.
-    score_key: str = "throughput"
-    valid_key: str = "valid"
+    score_key: str = "throughput"  # Verifier reward to maximize across valid trials.
+    valid_key: str = "valid"  # Verifier reward that must equal 1 to accept /app.

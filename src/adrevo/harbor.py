@@ -4,7 +4,7 @@ import math
 import os
 import signal
 import subprocess
-from collections.abc import Iterator, Generator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,7 +14,8 @@ import ray
 import yaml
 from harbor.models.trial.result import TrialResult
 
-from adrevo.tarball import read_text
+from adrevo import tarball
+from adrevo.records import TrialMetadata
 
 
 def write_dockerfile(root: Path, image: str) -> None:
@@ -63,7 +64,7 @@ fi
 
 
 @contextmanager
-def HarborTempDir(prefix: str | None = None) -> Generator[Path]:
+def temp_dir(prefix: str | None = None) -> Generator[Path]:
     """Yield a resolved working directory, persisting under ADREVO_DEBUG_DIR if set."""
     debug_root = os.environ.get("ADREVO_DEBUG_DIR")
     if debug_root:
@@ -77,13 +78,16 @@ def HarborTempDir(prefix: str | None = None) -> Generator[Path]:
         yield Path(directory).resolve()
 
 
-def read_verified_file(data: bytes, metadata: dict, output: str) -> str:
+def read_verified_file(data: bytes, metadata: TrialMetadata, output: str) -> str:
     """Read a verified answer from the archived Harbor artifacts."""
     rewards = metadata.get("rewards") or {}
     if rewards.get("reward") != 1:
         raise RuntimeError(f"{metadata['id']} failed to produce {output}")
-    path = f"{metadata['directory']}/artifacts/app/output/{output}"
-    text = read_text(data, path)
+    directory = metadata.get("harbor_trial_dir")
+    if not directory:
+        raise ValueError(f"Missing Harbor output directory for {metadata['id']}")
+    path = f"{directory}/artifacts/app/output/{output}"
+    text = tarball.read_text(data, path)
     if not text.strip():
         raise ValueError(f"Empty {output} in {metadata['id']}")
     return text
@@ -153,16 +157,18 @@ def cancel_race(stop) -> None:
     ray.get(stop.cancel.remote())
 
 
-def _run_harbor(job_yaml: Path, metadata: dict, stop) -> None:
+def _run_harbor(job_yaml: Path, metadata: TrialMetadata, stop) -> None:
     """Record the Harbor process lifetime, including teardown after cancellation.
 
     A pre-launch cancellation sets status to "cancelled_before_start" and
     leaves elapsed_sec at 0, exit_code at None and interrupted at False.
     Otherwise read_result determines status from the trial's result.json.
     """
-    metadata.update(elapsed_sec=0.0, interrupted=False, exit_code=None)
+    metadata["elapsed_sec"] = 0.0
+    metadata["interrupted"] = False
+    metadata["exit_code"] = None
     if stop is not None and ray.get(stop.is_set.remote()):
-        metadata.update(status="cancelled_before_start")
+        metadata["status"] = "cancelled_before_start"
         return
     started = monotonic()
     interrupted = False
@@ -183,12 +189,12 @@ def _run_harbor(job_yaml: Path, metadata: dict, stop) -> None:
                 process.send_signal(signal.SIGINT)
                 interrupted = True
         process.wait()
-    metadata.update(
-        elapsed_sec=monotonic() - started, exit_code=process.returncode, interrupted=interrupted,
-    )
+    metadata["elapsed_sec"] = monotonic() - started
+    metadata["exit_code"] = process.returncode
+    metadata["interrupted"] = interrupted
 
 
-def read_result(jobs: Path, metadata: dict) -> None:
+def read_result(jobs: Path, metadata: TrialMetadata) -> None:
     """Translate Harbor's result.json into the trial fields listed in execute.
 
     Possible values of metadata["status"] after this step:
@@ -202,23 +208,28 @@ def read_result(jobs: Path, metadata: dict) -> None:
     SIGINT can arrive after verification, so interrupted=True and a status
     of "verified" can coexist. The archive retains the raw Harbor output.
     """
-    metadata.update(directory=None, rewards=None, workspace_valid=False,
-                    trial_id=None, agent=None, model=None, cost_usd=None)
+    metadata["harbor_trial_dir"] = None
+    metadata["harbor_trial_id"] = None
+    metadata["rewards"] = None
+    metadata["workspace_valid"] = False
+    metadata["agent"] = None
+    metadata["model"] = None
+    metadata["cost_usd"] = None
     paths = list((jobs / "trial").glob("*/result.json"))
     if not paths:
-        metadata.setdefault("status", "interrupted" if metadata["interrupted"] else "missing_result")
+        metadata.setdefault("status", "interrupted" if metadata.get("interrupted") else "missing_result")
         return
     if len(paths) != 1:
         raise ValueError(f"Expected one Harbor trial under {jobs}")
     path = paths[0]
-    metadata["directory"] = str(path.parent.relative_to(jobs.parent))
+    metadata["harbor_trial_dir"] = str(path.parent.relative_to(jobs.parent))
     try:
         result = TrialResult.model_validate_json(path.read_text())
     except ValueError:
         metadata["status"] = "invalid_result"
         return
 
-    rewards = None
+    rewards: dict[str, float] | None = None
     if result.finished_at and result.reward_valid and result.verifier_result:
         # Nonfinite metrics cannot be written to the portable JSON index.
         # The original verifier output stays in the raw trial directory.
@@ -228,17 +239,15 @@ def read_result(jobs: Path, metadata: dict) -> None:
         }
     model = result.agent_info.model_info
     cost = result.compute_token_cost_totals()[-1]
-    metadata.update(
-        rewards=rewards,
-        status="verified" if rewards is not None else "unverified",
-        trial_id=str(result.id),
-        agent=result.agent_info.name,
-        model=model.name if model else None,
-        cost_usd=cost if cost is not None and math.isfinite(cost) else None,
-    )
+    metadata["rewards"] = rewards
+    metadata["status"] = "verified" if rewards is not None else "unverified"
+    metadata["harbor_trial_id"] = str(result.id)
+    metadata["agent"] = result.agent_info.name
+    metadata["model"] = model.name if model else None
+    metadata["cost_usd"] = cost if cost is not None and math.isfinite(cost) else None
 
 
-def execute(root: Path, metadata: dict) -> None:
+def execute(root: Path, metadata: TrialMetadata) -> None:
     """Run one Harbor job and update the caller's metadata dict in place.
 
     The driver supplies the Adrevo trial ID, task kind, job
@@ -253,15 +262,15 @@ def execute(root: Path, metadata: dict) -> None:
         error: Exception message, present only for "worker_error".
 
     Harbor result (None when unavailable):
-        directory: Trial path relative to the trial tarball root, e.g. "jobs/trial/abc".
-        trial_id: Harbor's trial UUID, distinct from Adrevo's metadata["id"].
+        harbor_trial_dir: Trial path relative to the trial tarball root, e.g. "jobs/trial/abc".
+        harbor_trial_id: Harbor's trial UUID, distinct from Adrevo's metadata["id"].
         agent: Agent harness name reported by Harbor.
         model: Model name reported by Harbor.
         cost_usd: Finite token cost reported by Harbor, in US dollars.
         rewards: Dict of finite verifier metrics, or None without verification.
 
     Artifact and score checks:
-        workspace_valid: Whether artifacts/app under directory is a real
+        workspace_valid: Whether artifacts/app under harbor_trial_dir is a real
             directory containing at least one regular, non-symlink file.
         score: Always None on return. Only run_optimization fills it later.
 
@@ -277,7 +286,7 @@ def execute(root: Path, metadata: dict) -> None:
     _execute(root, metadata, stop=None)
 
 
-def execute_race_trial(root: Path, metadata: dict, stop) -> None:
+def execute_race_trial(root: Path, metadata: TrialMetadata, stop) -> None:
     """Run an optimizer until completion or race cancellation.
 
     Uses the same metadata fields as execute(). On cancellation, give Harbor
@@ -286,23 +295,25 @@ def execute_race_trial(root: Path, metadata: dict, stop) -> None:
     _execute(root, metadata, stop)
 
 
-def _execute(root: Path, metadata: dict, stop) -> None:
+def _execute(root: Path, metadata: TrialMetadata, stop) -> None:
     """Share result parsing and error reporting across both execution paths."""
     metadata["score"] = None
     try:
         _run_harbor(root / "job.yaml", metadata, stop)
         read_result(root / "jobs", metadata)
-        if directory := metadata["directory"]:
+        if directory := metadata.get("harbor_trial_dir"):
             app = root / directory / "artifacts" / "app"
             metadata["workspace_valid"] = (
                 app.is_dir() and app.resolve() == app
                 and any(p.is_file() and not p.is_symlink() for p in app.rglob("*"))
             )
     except Exception as exc:
-        metadata.update(status="worker_error", error=str(exc), rewards=None)
+        metadata["status"] = "worker_error"
+        metadata["error"] = str(exc)
+        metadata["rewards"] = None
 
 
-def cancel_and_collect(trials: list) -> Iterator[tuple[bytes, dict]]:
+def cancel_and_collect(trials: list) -> Iterator[tuple[bytes, TrialMetadata]]:
     """Stop outstanding workers and recover finished peers during exceptional shutdown."""
     for _, metadata_ref in trials:
         with suppress(ray.exceptions.RayError):
@@ -314,7 +325,7 @@ def cancel_and_collect(trials: list) -> Iterator[tuple[bytes, dict]]:
             yield ray.get(data_ref), ray.get(metadata_ref)
 
 
-def collect_trials(trials: list) -> Iterator[tuple[bytes, dict]]:
+def collect_trials(trials: list) -> Iterator[tuple[bytes, TrialMetadata]]:
     """Stream submitted trials in worker order. Report failures after saving peers."""
     errors = []
     for index, (data_ref, metadata_ref) in enumerate(trials):
@@ -329,8 +340,8 @@ def collect_trials(trials: list) -> Iterator[tuple[bytes, dict]]:
             continue
 
         yield data, metadata
-        if metadata["status"] == "worker_error":
-            errors.append(RuntimeError(f"{metadata['id']}: {metadata['error']}"))
+        if metadata.get("status") == "worker_error":
+            errors.append(RuntimeError(f"{metadata['id']}: {metadata.get('error')}"))
 
     if errors:
         raise errors[0]

@@ -5,7 +5,7 @@ from dataclasses import asdict
 from adrevo.archive import Archive
 from adrevo.config import AdrevoConfig
 from adrevo.distillation import distill
-from adrevo.race import improves, race
+from adrevo.race import race
 
 
 def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
@@ -21,50 +21,51 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         if verbose:
             print(f"Race {number}, tier {tier.name}", flush=True)
 
-        # A restart clears the incumbent. The first valid score then counts
-        # as progress even if a previous implementation scored higher.
-        winner = race(archive, tier)
-        result = archive.race_history[-1]
-        if winner is not None and result["improved"]:
-            archive.promote(winner, new_best=improves(winner["score"], archive.best_score))
+        # The first valid score after a restart counts as progress, even if
+        # the previous implementation scored higher. The archive keeps both.
+        result = race(archive, tier)
+        action = None
+        if result["improved"] and result["winner"] is not None:
+            archive.promote(result["winner"])
             failures = 0
             step = 0
             action = tier.on_progress
             result["trigger"] = "progress"
         else:
             failures += 1
-            if failures < tier.failed_races:
-                # Keep racing from the same code until the full streak of misses.
-                result.update(consecutive_failures=failures, transition=None)
-                archive.save_summary()
-                if verbose:
-                    print(f"Consecutive misses {failures}/{tier.failed_races}", flush=True)
-                continue
+            if failures >= tier.failed_races:
+                action = tier.on_stagnation[step]
+                result["trigger"] = "stagnation"
+                result["stagnation_step"] = step + 1
+                # Self-loops advance the sequence, repeating its last action.
+                step = min(step + 1, len(tier.on_stagnation) - 1)
 
-            action = tier.on_stagnation[step]
-            result["trigger"] = "stagnation"
-            result["stagnation_step"] = step + 1
-            # Self-loops try the next intervention, repeating the last one.
-            step = min(step + 1, len(tier.on_stagnation) - 1)
-
+        # Persist every decision before any paid distillation. Include the
+        # triggering race in the history the distiller receives.
         result["consecutive_failures"] = failures
-        failures = 0
-        # Save the decision before a paid distillation so the triggering
-        # race survives even if the driver is interrupted during that trial.
-        result["transition"] = asdict(action)
+        result["transition"] = asdict(action) if action else None
+        archive.record_race(result)
         archive.save_summary()
+
+        if action is None:
+            if verbose:
+                print(f"Consecutive misses {failures}/{tier.failed_races}", flush=True)
+            continue
+
         if verbose:
-            print(f"{result['trigger']} in {tier.name} -> {action}", flush=True)
+            print(f"{result.get('trigger')} in {tier.name} -> {action}", flush=True)
 
         # Distill first so a subsequent restart retains the new AGENTS.md.
         if action.distill:
-            result["distillation_id"] = distill(archive)
+            distill(archive)
         if action.restart:
             archive.reset_implementation()
+        if action.distill or action.restart:
+            archive.save_summary()
+
+        failures = 0
         if action.tier != tier.name:
             step = 0
         tier = tiers[action.tier]
-        if action.distill or action.restart:
-            archive.save_summary()
 
     return archive

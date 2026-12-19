@@ -9,6 +9,7 @@ from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.coordination import coordinate
 from adrevo.optimization import run_optimization
+from adrevo.records import RaceSummary, TrialMetadata
 
 
 def improves(score: float | None, incumbent: float | None) -> bool:
@@ -16,14 +17,8 @@ def improves(score: float | None, incumbent: float | None) -> bool:
     return score is not None and (incumbent is None or score > incumbent)
 
 
-def race(archive: Archive, tier: Tier) -> dict | None:
-    """Return the winning trial's full metadata, or None if no score was valid.
-
-    archive.recent_race holds the smaller race summary also appended to archive.race_history.
-    Its winner field is a trial ID and score is the winning score. Both
-    are None for an unsuccessful race. improved says whether the winner
-    established or beat the incumbent.
-    """
+def race(archive: Archive, tier: Tier) -> RaceSummary:
+    """Archive the trials and return their outcome for the search policy to record."""
     # 1. Plan before starting the optimization clock. Each worker gets a
     # hypothesis to explore and can change direction during its own trial.
     strategies = coordinate(archive, tier)
@@ -63,22 +58,21 @@ def race(archive: Archive, tier: Tier) -> dict | None:
     # 4. Rank all verified, reusable submissions after teardown. The first
     # improvement may have triggered cancellation while a better trial was
     # finishing. Submission order breaks ties independently of Ray timing.
-    valid = (record for record in completed if record["score"] is not None)
-    winner = max(valid, key=lambda record: record["score"], default=None)
-    score = winner["score"] if winner else None
-    # 5. Record the outcome even when no submission qualified. The next
-    # planning round sees this race and distillation sees all completed races.
-    # stop_reason records what ended the wait under the chosen stop_policy.
-    archive.recent_race = {
+    winner_id = None
+    score = None
+    for record in completed:
+        if improves(record["score"], score):
+            winner_id = record["id"]
+            score = record["score"]
+
+    return {
         "number": len(archive.race_history) + 1, "tier": tier.name,
         "incumbent_score": archive.incumbent_score,
-        "winner": winner["id"] if winner else None, "score": score,
+        "winner": winner_id, "score": score,
         "improved": improves(score, archive.incumbent_score),
         "stop_reason": reason, "stop_policy": tier.stop_policy,
         "race_seconds": tier.race_seconds, "grace_seconds": tier.grace_seconds,
     }
-    archive.race_history.append(archive.recent_race)
-    return winner
 
 
 def wait_for_winner(trials: list, tier: Tier, incumbent_score: float | None) -> str:
@@ -93,7 +87,7 @@ def wait_for_winner(trials: list, tier: Tier, incumbent_score: float | None) -> 
         ready, pending = ray.wait(pending, num_returns=1, timeout=remaining)
         if not ready:
             return reason
-        metadata = ray.get(ready[0])
+        metadata: TrialMetadata = ray.get(ready[0])
         if reason != "grace" and improves(metadata["score"], incumbent_score):
             if tier.stop_policy == "first_win":
                 return "first_win"

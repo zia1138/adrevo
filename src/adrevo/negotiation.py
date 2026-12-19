@@ -11,70 +11,12 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor
+from adrevo import harbor, tarball
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.harbor import HarborTempDir
-from adrevo.tarball import extract_tree, package_trial, read_text
+from adrevo.records import TrialMetadata
 
 OUTPUT = "strategy.md"
-
-
-def build_negotiation(
-    root: Path, snapshot: bytes, evidence: bytes | None,
-    *, image: str, timeout_sec: float, worker_id: int, proposals: list[str],
-) -> None:
-    """Collect a revised strategy in /app/output/strategy.md.
-
-    environment/input/
-        objective.md
-        app/
-        recent-race/         optional
-        proposals.json       previous round keyed by zero-based worker ID
-    """
-    inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(read_text(snapshot, "instruction.md"))
-    extract_tree(snapshot, inputs / "app", Path("environment/app"))
-    if evidence is not None:
-        extract_tree(evidence, inputs / "recent-race")
-    by_worker = dict(enumerate(proposals))
-    (inputs / "proposals.json").write_text(json.dumps(by_worker, indent=2) + "\n")
-
-    prompt = f"""You are worker {worker_id}. Read proposals.json for
-the previous round of proposals from all workers. Read objective.md, app/
-and recent-race/ if present for context.
-
-Revise your own strategy to complement the others. When two proposals overlap,
-the lower ID keeps its direction by default. The higher ID should diversify
-unless replication is especially valuable. Return only your own proposal."""
-    harbor.write_dockerfile(root, image)
-    harbor.write_task_config(root, timeout_sec)
-    harbor.write_instruction(root, prompt, output=OUTPUT)
-    harbor.write_file_verifier(root, output=OUTPUT)
-
-
-@ray.remote(num_cpus=1, max_retries=0, num_returns=2)
-def run_negotiation(
-    snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: dict, image: str, timeout_sec: float,
-    worker_id: int, proposals: list[str],
-) -> tuple[bytes, dict]:
-    """Build and run one negotiation, then package it before cleanup."""
-    with HarborTempDir(prefix="adrevo-negotiate-") as root:
-        build_negotiation(
-            root, snapshot, evidence,
-            image=image, timeout_sec=timeout_sec,
-            worker_id=worker_id, proposals=proposals,
-        )
-        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
-        harbor.execute(root, metadata)
-        return package_trial(root, metadata), metadata
-
-
-def read_negotiation(archive: Archive, metadata: dict) -> str:
-    """Require a verified, nonblank strategy.md."""
-    return harbor.read_verified_file(archive.load(metadata["id"]), metadata, OUTPUT)
 
 
 def negotiate(
@@ -104,3 +46,60 @@ def negotiate(
     records = archive.save_trials(harbor.collect_trials(trials))
 
     return [(read_negotiation(archive, record), record["id"]) for record in records]
+
+
+@ray.remote(num_cpus=1, max_retries=0, num_returns=2)
+def run_negotiation(
+    snapshot: bytes, evidence: bytes | None,
+    *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
+    worker_id: int, proposals: list[str],
+) -> tuple[bytes, TrialMetadata]:
+    """Build and run one negotiation, then package it before cleanup."""
+    with harbor.temp_dir(prefix="adrevo-negotiate-") as root:
+        build_negotiation(
+            root, snapshot, evidence,
+            image=image, timeout_sec=timeout_sec,
+            worker_id=worker_id, proposals=proposals,
+        )
+        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
+        harbor.execute(root, metadata)
+        return tarball.package_trial(root, metadata), metadata
+
+
+def build_negotiation(
+    root: Path, snapshot: bytes, evidence: bytes | None,
+    *, image: str, timeout_sec: float, worker_id: int, proposals: list[str],
+) -> None:
+    """Collect a revised strategy in /app/output/strategy.md.
+
+    environment/input/
+        objective.md
+        app/
+        recent-race/         optional
+        proposals.json       previous round keyed by zero-based worker ID
+    """
+    inputs = root / "environment" / "input"
+    inputs.mkdir(parents=True)
+    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
+    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    if evidence is not None:
+        tarball.extract_tree(evidence, inputs / "recent-race")
+    by_worker = dict(enumerate(proposals))
+    (inputs / "proposals.json").write_text(json.dumps(by_worker, indent=2) + "\n")
+
+    prompt = f"""You are worker {worker_id}. Read proposals.json for
+the previous round of proposals from all workers. Read objective.md, app/
+and recent-race/ if present for context.
+
+Revise your own strategy to complement the others. When two proposals overlap,
+the lower ID keeps its direction by default. The higher ID should diversify
+unless replication is especially valuable. Return only your own proposal."""
+    harbor.write_dockerfile(root, image)
+    harbor.write_task_config(root, timeout_sec)
+    harbor.write_instruction(root, prompt, output=OUTPUT)
+    harbor.write_file_verifier(root, output=OUTPUT)
+
+
+def read_negotiation(archive: Archive, metadata: TrialMetadata) -> str:
+    """Require a verified, nonblank strategy.md."""
+    return harbor.read_verified_file(archive.load_trial(metadata["id"]), metadata, OUTPUT)

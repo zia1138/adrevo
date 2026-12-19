@@ -15,11 +15,13 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
+from adrevo.records import TrialMetadata
+
 
 TASK_ENTRIES = ("instruction.md", "task.toml", "environment", "tests", "solution")
 
 
-def write_json(path: Path, data: dict) -> None:
+def write_json(path: Path, data: object) -> None:
     """Write JSON to a sibling temporary file, then replace the destination atomically."""
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
@@ -39,7 +41,7 @@ def pack(root: Path) -> bytes:
     return buffer.getvalue()
 
 
-def package_trial(root: Path, metadata: dict) -> bytes:
+def package_trial(root: Path, metadata: TrialMetadata) -> bytes:
     """Replace worker-local job paths with replay paths and keep original outputs."""
     job = root / "job.yaml"
     settings = yaml.safe_load(job.read_text())
@@ -110,7 +112,11 @@ def extract_task(data: bytes, destination: Path) -> None:
 
 def extract_artifact(data: bytes, source: str, destination: Path) -> None:
     """Use the embedded directory to restore an artifact without an external index."""
-    directory = read_metadata(data)["directory"]
+    metadata = read_metadata(data)
+    # Older trial tarballs stored this path under "directory".
+    directory = metadata.get("harbor_trial_dir") or metadata.get("directory")
+    if not directory:
+        raise ValueError("Trial has no Harbor output directory")
     extract_tree(data, destination, Path(directory) / "artifacts" / source.lstrip("/"))
 
 
@@ -132,7 +138,7 @@ def extract_tree(
                 tar.extract(member.replace(name=str(relative)), destination, filter="data")
 
 
-def winning_snapshot(initial: bytes, trial: bytes, winner: dict) -> bytes:
+def winning_snapshot(initial: bytes, trial: bytes, winner: TrialMetadata) -> bytes:
     """Keep the trusted benchmark and replace its entire app with the verified output."""
     with TemporaryDirectory() as directory:
         root = Path(directory)

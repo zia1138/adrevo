@@ -180,6 +180,7 @@ def _ray_session(address: str | None, debug: bool):
     env_vars = {}
     if debug:
         env_vars.update({"RAY_DEBUG": "1", "RAY_DEBUG_POST_MORTEM": "1"})
+    # Inject ADREVO_DEBUG_DIR into the Ray environment to allow saving of temporary harbor tasks.
     if debug_dir := os.environ.get("ADREVO_DEBUG_DIR"):
         env_vars["ADREVO_DEBUG_DIR"] = str(Path(debug_dir).resolve())
     runtime_env = {"env_vars": env_vars} if env_vars else None

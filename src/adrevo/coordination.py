@@ -1,38 +1,11 @@
 """Pair each strategy with the ID of its producing trial in worker order."""
 
-from pathlib import Path
-
+from adrevo import harbor, tarball
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.harbor import HarborTempDir
-from adrevo.tarball import extract_trial_files, pack, write_json
 from adrevo.negotiation import negotiate
 from adrevo.portfolio import portfolio
 from adrevo.proposal import propose
-
-
-def build_recent_history(archive: Archive) -> bytes | None:
-    """Pack /app/input/recent-race/ for every planner in the upcoming race.
-
-    outcomes.json contains one race summary. Each trial ID has its
-    own folder with the prompt, metadata and available Harbor outputs.
-    Before the first race or after a restart, omit recent-race/ entirely.
-    """
-    recent_race = archive.recent_race
-    if recent_race is None:
-        return None
-
-    with HarborTempDir(prefix="adrevo-recent-") as root:
-        write_json(root / "outcomes.json", {"races": [recent_race]})
-        for trial_id, metadata in archive.trial_history.items():
-            if metadata.get("race") != recent_race["number"]:
-                continue
-            extract_trial_files(
-                archive.path(trial_id), root / trial_id, metadata.get("directory"),
-                root_files=("instruction.md", "metadata.json"),
-                trial_files=("agent/trajectory.json", "verifier/test-stdout.txt", "artifacts/"),
-            )
-        return pack(root)
 
 
 def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
@@ -59,3 +32,27 @@ def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
         snapshot = [text for text, _ in proposals]
         proposals = negotiate(archive, tier, evidence, round_no, snapshot)
     return proposals
+
+
+def build_recent_history(archive: Archive) -> bytes | None:
+    """Pack /app/input/recent-race/ for every planner in the upcoming race.
+
+    outcomes.json contains one race summary. Each trial ID has its
+    own folder with the prompt, metadata and available Harbor outputs.
+    Before the first race or after a restart, omit recent-race/ entirely.
+    """
+    recent_race = archive.recent_race
+    if recent_race is None:
+        return None
+
+    with harbor.temp_dir(prefix="adrevo-recent-") as root:
+        tarball.write_json(root / "outcomes.json", {"races": [recent_race]})
+        for trial_id, metadata in archive.trial_history.items():
+            if metadata.get("race") != recent_race["number"]:
+                continue
+            tarball.extract_trial_files(
+                archive.trial_path(trial_id), root / trial_id, metadata.get("harbor_trial_dir"),
+                root_files=("instruction.md", "metadata.json"),
+                trial_files=("agent/trajectory.json", "verifier/test-stdout.txt", "artifacts/"),
+            )
+        return tarball.pack(root)
