@@ -11,9 +11,13 @@ import questionary
 import ray
 import typer
 import yaml
+from harbor.constants import MAIN_SERVICE_NAME
+from harbor.models.job.config import JobConfig
+from harbor.models.task import artifacts as harbor_artifacts
+from harbor.models.task.config import TaskConfig
 
+from adrevo import harbor
 from adrevo.config import AdrevoConfig, Transition
-from adrevo.project import validate_base_task, validate_job
 from adrevo.search import search
 
 app = typer.Typer()
@@ -44,6 +48,34 @@ def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
         distiller_yaml=absolute(config.distiller_yaml),
         strategy_generator_yaml=absolute(generator) if generator else None,
     )
+
+
+def validate_base_task(root: Path) -> None:
+    """Check the benchmark once before creating a search archive."""
+    if not (root / "environment/app").is_dir():
+        raise ValueError("Place the initial workspace in environment/app/")
+    for name in ("instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"):
+        if not (root / name).is_file():
+            raise ValueError(f"Missing base task file {root / name}")
+
+    # Every optimizer and nop snapshot relies on the same collected workspace.
+    path = root / "task.toml"
+    config = TaskConfig.model_validate_toml(path.read_text())
+    for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
+        if harbor_artifacts.effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
+            continue
+        if artifact.source.rstrip("/") == "/app":
+            if artifact.destination not in (None, "app"):
+                raise ValueError(f"{path} must collect /app at artifacts/app")
+            return
+    raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
+
+
+def validate_job(path: Path) -> None:
+    """Ask Harbor to parse the template and require a fresh trial with verification."""
+    job = JobConfig.model_validate(harbor.load_template(path))
+    if job.verifier.disable or job.install_only or job.source_jobs:
+        raise ValueError(f"{path} must run an agent and verifier in a new trial")
 
 
 def validate_search(config: AdrevoConfig) -> None:

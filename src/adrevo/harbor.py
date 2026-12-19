@@ -1,9 +1,9 @@
-"""Launch one Harbor subprocess and translate its native result into archive metadata."""
+"""Build and run Harbor jobs, then retrieve worker results without persisting them."""
 
 import math
 import signal
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic, sleep
@@ -12,8 +12,7 @@ import ray
 import yaml
 from harbor.models.trial.result import TrialResult
 
-from adrevo.archive import Archive
-from adrevo.experiment import read_text
+from adrevo.tarball import read_text
 
 
 def write_dockerfile(root: Path, image: str) -> None:
@@ -73,6 +72,24 @@ def read_verified_file(data: bytes, metadata: dict, output: str) -> str:
     return text
 
 
+def load_template(path: Path) -> dict:
+    """Read fresh settings for one worker from a reusable Harbor v2 template.
+
+    Runners customize the returned mapping in place. Reloading it isolates
+    changes such as the shorter timeout used for a proposal when the same
+    template also drives optimization.
+    """
+    job = yaml.safe_load(path.read_text())
+    if not isinstance(job, dict) or job.get("schema_version") != 2:
+        raise ValueError(f"{path} must be a Harbor v2 job")
+    agents = job.get("agents")
+    if not isinstance(agents, list) or len(agents) != 1 or not isinstance(agents[0], dict):
+        raise ValueError(f"{path} must define exactly one agent")
+    if not (agents[0].get("name") or agents[0].get("import_path")):
+        raise ValueError(f"{path} needs an agent name or import_path")
+    return job
+
+
 def write_job(
     root: Path, settings: dict, *, timeout_sec: float | None = None,
     artifacts: list[str] | None = None,
@@ -102,7 +119,7 @@ def write_job(
 
 @ray.remote(num_cpus=0)
 class Cancellation:
-    """One signal per batch, reachable even when workers occupy all Ray CPUs."""
+    """One signal per optimization race, reachable even when workers occupy all Ray CPUs."""
 
     def __init__(self):
         self.cancelled = False
@@ -114,7 +131,12 @@ class Cancellation:
         return self.cancelled
 
 
-def run_harbor(job_yaml: Path, stop, metadata: dict) -> None:
+def cancel_race(stop) -> None:
+    """Signal every optimizer before the driver starts fetching tarballs."""
+    ray.get(stop.cancel.remote())
+
+
+def _run_harbor(job_yaml: Path, metadata: dict, stop) -> None:
     """Record the Harbor process lifetime, including teardown after cancellation.
 
     A pre-launch cancellation sets status to "cancelled_before_start" and
@@ -122,7 +144,7 @@ def run_harbor(job_yaml: Path, stop, metadata: dict) -> None:
     Otherwise read_result determines status from the trial's result.json.
     """
     metadata.update(elapsed_sec=0.0, interrupted=False, exit_code=None)
-    if ray.get(stop.is_set.remote()):
+    if stop is not None and ray.get(stop.is_set.remote()):
         metadata.update(status="cancelled_before_start")
         return
     started = monotonic()
@@ -133,8 +155,11 @@ def run_harbor(job_yaml: Path, stop, metadata: dict) -> None:
         start_new_session=True,
     )
     try:
-        while process.poll() is None and not ray.get(stop.is_set.remote()):
-            sleep(0.2)
+        if stop is None:
+            process.wait()
+        else:
+            while process.poll() is None and not ray.get(stop.is_set.remote()):
+                sleep(0.2)
     finally:
         if process.poll() is None:
             with suppress(ProcessLookupError):
@@ -196,10 +221,10 @@ def read_result(jobs: Path, metadata: dict) -> None:
     )
 
 
-def execute(root: Path, stop, metadata: dict) -> None:
+def execute(root: Path, metadata: dict) -> None:
     """Run one Harbor job and update the caller's metadata dict in place.
 
-    Archive.metadata supplies the Adrevo experiment id, task kind, job
+    The driver supplies the Adrevo trial ID, task kind, job
     template, worker slot and provenance. Those fields survive unchanged.
     This function returns None and adds the following fields.
 
@@ -211,7 +236,7 @@ def execute(root: Path, stop, metadata: dict) -> None:
         error: Exception message, present only for "worker_error".
 
     Harbor result (None when unavailable):
-        directory: Trial path relative to the experiment tarball root, e.g. "jobs/trial/abc".
+        directory: Trial path relative to the trial tarball root, e.g. "jobs/trial/abc".
         trial_id: Harbor's trial UUID, distinct from Adrevo's metadata["id"].
         agent: Agent harness name reported by Harbor.
         model: Model name reported by Harbor.
@@ -232,9 +257,23 @@ def execute(root: Path, stop, metadata: dict) -> None:
     If execution fails early, some fields may be absent. The exception
     handler records status="worker_error", error and rewards=None.
     """
+    _execute(root, metadata, stop=None)
+
+
+def execute_race_trial(root: Path, metadata: dict, stop) -> None:
+    """Run an optimizer until completion or race cancellation.
+
+    Uses the same metadata fields as execute(). On cancellation, give Harbor
+    time to tear down and check for a result that finished before SIGINT.
+    """
+    _execute(root, metadata, stop)
+
+
+def _execute(root: Path, metadata: dict, stop) -> None:
+    """Share result parsing and error reporting across both execution paths."""
     metadata["score"] = None
     try:
-        run_harbor(root / "job.yaml", stop, metadata)
+        _run_harbor(root / "job.yaml", metadata, stop)
         read_result(root / "jobs", metadata)
         if directory := metadata["directory"]:
             app = root / directory / "artifacts" / "app"
@@ -246,66 +285,35 @@ def execute(root: Path, stop, metadata: dict) -> None:
         metadata.update(status="worker_error", error=str(exc), rewards=None)
 
 
-def save_return(pending: dict, ref, metadata: dict, archive: Archive) -> None:
-    """Fetch the binary return only after the driver inspected its metadata.
+def cancel_and_collect(trials: list) -> Iterator[tuple[bytes, dict]]:
+    """Stop outstanding workers and recover finished peers during exceptional shutdown."""
+    for _, metadata_ref in trials:
+        with suppress(ray.exceptions.RayError):
+            ray.cancel(metadata_ref, force=False)
 
-    pending maps the metadata ObjectRef to the tarball ObjectRef from the
-    same invocation. ref is the key and metadata is its resolved value.
-    Removing the pair after saving releases the batch's reference to the bytes.
-    """
-    archive.save(ray.get(pending[ref]), metadata)
-    del pending[ref]
+    # Wait for each worker's cleanup. A cancelled task has no return value.
+    for data_ref, metadata_ref in trials:
+        with suppress(ray.exceptions.RayError):
+            yield ray.get(data_ref), ray.get(metadata_ref)
 
 
-def finish(pending: dict, completed: list[dict], stop, archive: Archive) -> None:
-    """Cancel unfinished work, collect late results and index in submission order.
-
-    completed holds metadata dictionaries for trials already saved to disk.
-    pending includes any trial whose bytes still need saving, even the trial
-    that triggered first_win. Both loops call this in finally so a failure
-    in one slot still lets the driver save the other workers' results.
-    """
+def collect_trials(trials: list) -> Iterator[tuple[bytes, dict]]:
+    """Stream submitted trials in worker order. Report failures after saving peers."""
     errors = []
-    if pending:
+    for index, (data_ref, metadata_ref) in enumerate(trials):
         try:
-            ray.get(stop.cancel.remote())
+            metadata = ray.get(metadata_ref)
+            data = ray.get(data_ref)
+        except KeyboardInterrupt:
+            yield from cancel_and_collect(trials[index:])
+            raise
         except ray.exceptions.RayError as exc:
             errors.append(exc)
-    while pending:
-        ref = next(iter(pending))
-        try:
-            metadata = ray.get(ref)
-            save_return(pending, ref, metadata, archive)
-            completed.append(metadata)
-        except (ray.exceptions.RayError, OSError) as exc:
-            pending.pop(ref, None)
-            errors.append(exc)
-    archive.index(completed)
-    for record in completed:
-        if record["status"] == "worker_error":
-            errors.append(RuntimeError(f"{record['id']}: {record['error']}"))
+            continue
+
+        yield data, metadata
+        if metadata["status"] == "worker_error":
+            errors.append(RuntimeError(f"{metadata['id']}: {metadata['error']}"))
+
     if errors:
         raise errors[0]
-
-
-def collect(archive: Archive, stop, submissions: Iterable) -> list[dict]:
-    """Archive a batch of (tarball ref, metadata ref) pairs in worker order.
-
-    Consume submissions inside the try block so even a partial batch gets
-    cancelled and drained if launching another worker fails.
-    """
-    pending = {}
-    completed = []
-    try:
-        for data_ref, meta_ref in submissions:
-            pending[meta_ref] = data_ref
-        while pending:
-            ready, _ = ray.wait(list(pending), num_returns=1)
-            ref = ready[0]
-            metadata = ray.get(ref)
-            save_return(pending, ref, metadata, archive)
-            completed.append(metadata)
-    finally:
-        # finish indexes and sorts completed records by worker ID.
-        finish(pending, completed, stop, archive)
-    return completed

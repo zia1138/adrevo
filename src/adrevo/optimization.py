@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 import ray
 
 from adrevo import harbor
-from adrevo.experiment import extract_task, package_experiment
+from adrevo.tarball import extract_task, package_trial
 
 
 def build_optimization(
@@ -75,11 +75,11 @@ def run_optimization(
         # Harbor lets the agent experiment locally, then runs the task's
         # verifier to judge the final submission on the common objective.
         harbor.write_job(root, settings)
-        harbor.execute(root, stop, metadata)
+        harbor.execute_race_trial(root, metadata, stop)
 
         # Preserve unsuccessful trials too, so later planners can learn from them.
         metadata["score"] = read_optimization(metadata, score_key, valid_key)
-        return package_experiment(root, metadata), metadata
+        return package_trial(root, metadata), metadata
 
 
 def read_optimization(metadata: dict, score_key: str, valid_key: str) -> float | None:

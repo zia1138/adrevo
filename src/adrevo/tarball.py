@@ -1,4 +1,4 @@
-"""Portable Harbor experiments. All transport values are ordinary tar.gz bytes.
+"""Portable Harbor trials and task snapshots. All transport values are ordinary tar.gz bytes.
 
 The worker's temporary directory is the Harbor task and the archive root.
 Packaging keeps jobs/ in place, adds metadata.json and rewrites job.yaml
@@ -39,7 +39,7 @@ def pack(root: Path) -> bytes:
     return buffer.getvalue()
 
 
-def package_experiment(root: Path, metadata: dict) -> bytes:
+def package_trial(root: Path, metadata: dict) -> bytes:
     """Replace worker-local job paths with replay paths and keep original outputs."""
     job = root / "job.yaml"
     settings = yaml.safe_load(job.read_text())
@@ -60,10 +60,10 @@ def read_file(data: bytes, path: str) -> bytes | None:
 
 
 def read_text(data: bytes, path: str) -> str:
-    """Read a required text file from a portable experiment."""
+    """Read a required text file from a tarball."""
     contents = read_file(data, path)
     if contents is None:
-        raise ValueError(f"Missing file in experiment: {path}")
+        raise ValueError(f"Missing file in tarball: {path}")
     return contents.decode()
 
 
@@ -71,10 +71,36 @@ def read_metadata(data: bytes) -> dict:
     """Read the JSON record embedded in a trial or best.tar.gz snapshot.
 
     Trial records include the submission and result fields documented in
-    Archive.metadata and harbor.execute. The best snapshot contains just
-    experiment and score. The initial task has no metadata file.
+    Archive.create_metadata and harbor.execute. The best snapshot contains just
+    source_trial_id and score. The initial task has no metadata file.
     """
     return json.loads(read_text(data, "metadata.json"))
+
+
+def extract_trial_files(
+    archive_path: Path, destination: Path, trial_dir: str | None, *,
+    root_files: tuple[str, ...], trial_files: tuple[str, ...],
+) -> None:
+    """Copy selected files from one trial into a history directory.
+
+    root_files are relative to the tarball root. trial_files are relative to
+    jobs/trial/<trial-name>/ and lose that prefix in the destination.
+    A trailing slash selects a whole subtree. Missing outputs are normal
+    for interrupted trials, which may have no trial directory at all.
+    """
+    prefix = f"{trial_dir}/" if trial_dir else None
+    with tarfile.open(archive_path) as tar:
+        for member in tar:
+            if not member.isfile():
+                continue
+            name = member.name
+            if name in root_files:
+                tar.extract(member, destination, filter="data")
+            elif prefix and name.startswith(prefix):
+                relative = name.removeprefix(prefix)
+                if any(relative.startswith(p) if p.endswith("/") else relative == p
+                       for p in trial_files):
+                    tar.extract(member.replace(name=relative), destination, filter="data")
 
 
 def extract_task(data: bytes, destination: Path) -> None:
@@ -118,7 +144,7 @@ def winning_snapshot(initial: bytes, trial: bytes, winner: dict) -> bytes:
         if not any(app.iterdir()):
             raise ValueError(f"Missing workspace in {winner['id']}")
         write_nop_job(root)
-        write_json(root / "metadata.json", {"experiment": winner["id"], "score": winner["score"]})
+        write_json(root / "metadata.json", {"source_trial_id": winner["id"], "score": winner["score"]})
         return pack(root)
 
 

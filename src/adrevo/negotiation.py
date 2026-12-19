@@ -15,8 +15,7 @@ import ray
 from adrevo import harbor
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.experiment import extract_tree, package_experiment, read_text
-from adrevo.project import load_template
+from adrevo.tarball import extract_tree, package_trial, read_text
 
 OUTPUT = "strategy.md"
 
@@ -58,7 +57,7 @@ unless replication is especially valuable. Return only your own proposal."""
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_negotiation(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: dict, image: str, timeout_sec: float, stop,
+    *, settings: dict, metadata: dict, image: str, timeout_sec: float,
     worker_id: int, proposals: list[str],
 ) -> tuple[bytes, dict]:
     """Build and run one negotiation, then package it before cleanup."""
@@ -70,8 +69,8 @@ def run_negotiation(
             worker_id=worker_id, proposals=proposals,
         )
         harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
-        harbor.execute(root, stop, metadata)
-        return package_experiment(root, metadata), metadata
+        harbor.execute(root, metadata)
+        return package_trial(root, metadata), metadata
 
 
 def read_negotiation(archive: Archive, metadata: dict) -> str:
@@ -83,21 +82,26 @@ def negotiate(
     archive: Archive, tier: Tier, evidence: bytes | None,
     round_no: int, proposals: list[str],
 ) -> list[tuple[str, str]]:
-    """Return (strategy, experiment ID) pairs in worker order."""
+    """Return (strategy, trial ID) pairs in worker order."""
     if len(proposals) != len(tier.workers()):
         raise ValueError("Negotiation needs one proposal per worker")
-    stop = harbor.Cancellation.remote()
-    submissions = (
-        run_negotiation.remote(
-            archive.incumbent, evidence,
-            settings=load_template(template),
-            metadata=archive.metadata("negotiate", template, tier, slot, round_no),
-            image=archive.config.auxiliary_image,
-            timeout_sec=archive.config.coordination_seconds,
-            worker_id=slot, proposals=proposals,
-            stop=stop,
-        )
-        for slot, template in enumerate(tier.workers())
-    )
-    records = harbor.collect(archive, stop, submissions)
+    trials = []
+    try:
+        for slot, template in enumerate(tier.workers()):
+            trial = run_negotiation.remote(
+                archive.incumbent, evidence,
+                settings=harbor.load_template(template),
+                metadata=archive.create_metadata("negotiate", template, tier, slot, round_no),
+                image=archive.config.auxiliary_image,
+                timeout_sec=archive.config.coordination_seconds,
+                worker_id=slot, proposals=proposals,
+            )
+            trials.append(trial)
+    except (Exception, KeyboardInterrupt):
+        # Keep any finished peers if a later submission fails.
+        archive.save_trials(harbor.cancel_and_collect(trials))
+        raise
+
+    records = archive.save_trials(harbor.collect_trials(trials))
+
     return [(read_negotiation(archive, record), record["id"]) for record in records]

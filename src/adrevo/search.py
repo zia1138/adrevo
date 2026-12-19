@@ -24,7 +24,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         # A restart clears the incumbent. The first valid score then counts
         # as progress even if a previous implementation scored higher.
         winner = race(archive, tier)
-        result = archive.races[-1]
+        result = archive.race_history[-1]
         if winner is not None and result["improved"]:
             archive.promote(winner, new_best=improves(winner["score"], archive.best_score))
             failures = 0
@@ -56,7 +56,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         if verbose:
             print(f"{result['trigger']} in {tier.name} -> {action}", flush=True)
 
-        # Knowledge, implementation and worker group change independently.
+        # Distill first so a subsequent restart retains the new AGENTS.md.
         if action.distill:
             result["distillation_id"] = distill(archive)
         if action.restart:

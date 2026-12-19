@@ -3,7 +3,7 @@
 Inputs under /app/input are objective.md, app/, optional recent-race/ and
 workers.json in assignment order. Harbor checks /app/output/strategies.json.
 The driver requires a JSON array of one nonblank string per slot. All
-strategies share the generator's experiment ID.
+strategies share the generator's trial ID.
 """
 
 import json
@@ -15,8 +15,7 @@ import ray
 from adrevo import harbor
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.experiment import extract_tree, package_experiment, read_text
-from adrevo.project import load_template
+from adrevo.tarball import extract_tree, package_trial, read_text
 
 OUTPUT = "strategies.json"
 
@@ -59,7 +58,7 @@ Omit Markdown fences and any additional prose."""
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_portfolio(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: dict, image: str, timeout_sec: float, stop,
+    *, settings: dict, metadata: dict, image: str, timeout_sec: float,
     workers: list[dict],
 ) -> tuple[bytes, dict]:
     """Build and run one portfolio, then package it before cleanup."""
@@ -71,8 +70,8 @@ def run_portfolio(
             workers=workers,
         )
         harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
-        harbor.execute(root, stop, metadata)
-        return package_experiment(root, metadata), metadata
+        harbor.execute(root, metadata)
+        return package_trial(root, metadata), metadata
 
 
 def read_portfolio(archive: Archive, metadata: dict, count: int) -> list[str]:
@@ -97,7 +96,7 @@ def worker_specs(tier: Tier) -> list[dict]:
     """
     slots = []
     for i, path in enumerate(tier.workers()):
-        agent = load_template(path)["agents"][0]
+        agent = harbor.load_template(path)["agents"][0]
         slots.append({
             "worker_id": i, "job_config": path.name,
             "harness": agent.get("name") or agent.get("import_path"),
@@ -112,15 +111,15 @@ def portfolio(archive: Archive, tier: Tier, evidence: bytes | None) -> list[tupl
     template = archive.config.strategy_generator_yaml
     if template is None or not slots:
         raise ValueError("Portfolio generation requires a generator and worker slots")
-    stop = harbor.Cancellation.remote()
-    submission = run_portfolio.remote(
+    trial = run_portfolio.remote(
         archive.incumbent, evidence,
-        settings=load_template(template),
-        metadata=archive.metadata("portfolio", template, tier),
+        settings=harbor.load_template(template),
+        metadata=archive.create_metadata("portfolio", template, tier),
         image=archive.config.auxiliary_image,
         timeout_sec=archive.config.coordination_seconds,
-        workers=slots, stop=stop,
+        workers=slots,
     )
-    [record] = harbor.collect(archive, stop, [submission])
+    [record] = archive.save_trials(harbor.collect_trials([trial]))
+
     strategies = read_portfolio(archive, record, len(slots))
     return [(strategy, record["id"]) for strategy in strategies]

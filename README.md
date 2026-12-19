@@ -92,7 +92,7 @@ Here, two consecutive misses trigger distillation while keeping the code. Two mo
 
 The driver records the failure count and selected transition in `search.json`. The final race still executes any configured transition, including a paid distillation. `max_races` caps optimization races only.
 
-## Inspect one experiment
+## Inspect one trial
 
 Each Harbor invocation produces one **.tar.gz** containing the exact task inputs, a replay job, metadata and Harbor's original output. A one-worker run with one race looks like this.
 
@@ -101,26 +101,28 @@ circle_packing/
   initial.tar.gz
   best.tar.gz
   search.json
-  experiments.jsonl
-  experiments/
+  trials.jsonl
+  trials/
     000001-propose.tar.gz
     000002-optimize.tar.gz
 ```
 
-`initial.tar.gz` and `best.tar.gz` are runnable task snapshots with a `nop` job. The latter appears after the first valid submission. `search.json` reports the best experiment, race outcomes and the `distillation_id` of each race that triggered distillation. `experiments.jsonl` indexes the metadata already inside each experiment. Negotiations, portfolios and distillations use the same numbering and archive format.
+`initial.tar.gz` and `best.tar.gz` are runnable task snapshots with a `nop` job. The latter appears after the first valid submission. `search.json` reports the best trial, race outcomes and the `distillation_id` of each race that triggered distillation. `trials.jsonl` indexes the metadata already inside each trial. Negotiations, portfolios and distillations use the same numbering and archive format.
+
+Use the Adrevo trial ID (`metadata["id"]`, such as `000002-optimize`) to look up a trial in the archive. Harbor's own UUID is stored separately in `metadata["trial_id"]` when available.
 
 From the run directory, inspect an optimization without starting Harbor.
 
 ```bash
 mkdir review
-tar -xzf experiments/000002-optimize.tar.gz -C review
+tar -xzf trials/000002-optimize.tar.gz -C review
 cd review
 cat metadata.json
 ls environment/app/
 ls jobs/trial/*/artifacts/app/
 ```
 
-The extracted directory is a Harbor task. `instruction.md` includes the assigned strategy. Compare `environment/app/` (before) with `jobs/trial/*/artifacts/app/` (after). The metadata identifies the parent, strategy experiment, worker and rewards. Interrupted jobs may have partial output. For downstream training, keep archived results and metadata out of agent inputs.
+The extracted directory is a Harbor task. `instruction.md` includes the assigned strategy. Compare `environment/app/` (before) with `jobs/trial/*/artifacts/app/` (after). The metadata identifies the parent, strategy trial, worker and rewards. Interrupted jobs may have partial output. For downstream training, keep archived results and metadata out of agent inputs.
 
 From that directory, `harbor run -c job.yaml` replays the task under a fresh job name, preserving `jobs/trial/`. Replay still requires the configured provider access and external resources and may incur charges. Keep archives private because settings, logs and trajectories can contain sensitive data.
 
@@ -128,13 +130,13 @@ From that directory, `harbor run -c job.yaml` replays the task under a fresh job
 
 Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. The [distiller](src/adrevo/distillation.py) reads the original objective, starter code, the active `AGENTS.md` if present and selected evidence from completed races. It must produce a nonempty `/app/output/AGENTS.md` before the search advances.
 
-Each distillation experiment includes the new guidance under `jobs/trial/*/artifacts/app/output/AGENTS.md`.
+Each distillation trial includes the new guidance under `jobs/trial/*/artifacts/app/output/AGENTS.md`.
 
 ## Read the implementation
 
-Start with [search](src/adrevo/search.py) for tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. The driver reads the YAML templates and allocates an experiment ID before each submission.
+Start with [search](src/adrevo/search.py) for tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. The driver reads the YAML templates and allocates an Adrevo trial ID before each submission.
 
-Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adrevo/proposal.py) for one trial. Each worker builds the Harbor task directly in its temporary directory. [Packaging](src/adrevo/experiment.py) preserves that layout in a single `.tar.gz` and rewrites the job paths for replay.
+Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adrevo/proposal.py) for one trial. Each worker builds the Harbor task directly in its temporary directory. [Packaging](src/adrevo/tarball.py) preserves that layout in a single `.tar.gz` and rewrites the job paths for replay.
 
 | Path in the worker directory and archive | Contents |
 | --- | --- |
@@ -143,9 +145,11 @@ Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adre
 | `metadata.json` | `metadata.json` with provenance and rewards |
 | `jobs/` | Original Harbor output under `jobs/` |
 
-All workers take compressed inputs as top-level `bytes` arguments and return two Ray references from one invocation. The driver waits on the metadata reference first. With `first_win`, it signals cancellation before fetching the qualifying tarball. Running workers send [Harbor](src/adrevo/harbor.py) SIGINT and wait for teardown. The driver saves each tarball unchanged and indexes the results in worker order, including verified submissions completed during shutdown.
+Each Ray worker returns two references, one for the trial tarball and one for its metadata. Planning and distillation run to completion with `harbor.execute()`. Only optimizers use `harbor.execute_race_trial()`. The driver watches their metadata for a winning score or deadline, then signals cancellation. Running optimizers send Harbor SIGINT and wait for teardown. Verified results that arrive during shutdown still compete.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by experiment ID. The driver [builds the active snapshot](src/adrevo/experiment.py) once per change. Planners and optimizers receive the same snapshot, including any `AGENTS.md` in the workspace. For planning and distillation, the driver packages [selected evidence](src/adrevo/evidence.py) separately. Budget memory for active tarballs, concurrent results and the growing evidence bundle. Passing bytes directly can duplicate large inputs across submissions.
+All five tasks use `archive.save_trials(harbor.collect_trials(trials))`. Harbor retrieves the results in submission order. The archive writes each tarball unchanged, registers its metadata in `trial_history` and appends the batch to `trials.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
+
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/tarball.py) once per change. Planners and optimizers receive the same snapshot, including any `AGENTS.md` in the workspace. The [coordinator](src/adrevo/coordination.py) builds `recent-race/` from the last race since restart. The [distiller](src/adrevo/distillation.py) builds `history/` from all completed races. Each folder contains `outcomes.json` and one subdirectory per trial with its instructions, metadata, and any available trajectory, verifier output and artifacts. Budget memory for active tarballs, concurrent results and the growing evidence bundle. Passing bytes directly can duplicate large inputs across submissions.
 
 With Ray initialized, call the Python entry point using your project configuration.
 
@@ -162,7 +166,7 @@ if archive.best_id is not None:
     print(archive.best_score, archive.path(archive.best_id))
 ```
 
-`archive.best` contains the original winning experiment bytes. The separate `best.tar.gz` snapshot makes its output the starting code of a runnable task with a nop agent.
+`archive.best` contains the same runnable task snapshot as `best.tar.gz`. Its `metadata.json` records the winning Adrevo ID in `source_trial_id` alongside the score. Use `archive.load(archive.best_id)` to retrieve the full winning trial with logs and artifacts.
 
 ## Benchmarks
 
