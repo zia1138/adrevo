@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 from harbor.constants import MAIN_SERVICE_NAME
 from harbor.models.job.config import JobConfig
-from harbor.models.task.artifacts import effective_artifact_service, normalize_artifact_entries
+from harbor.models.task import artifacts as harbor_artifacts
 from harbor.models.task.config import TaskConfig
 
 
@@ -27,19 +27,19 @@ def load_template(path: Path) -> dict:
     return job
 
 
-def validate_base_task(task: Path) -> None:
+def validate_base_task(root: Path) -> None:
     """Check the benchmark once before creating a search archive."""
-    if not (task / "environment/app").is_dir():
+    if not (root / "environment/app").is_dir():
         raise ValueError("Place the initial workspace in environment/app/")
     for name in ("instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"):
-        if not (task / name).is_file():
-            raise ValueError(f"Missing base task file {task / name}")
+        if not (root / name).is_file():
+            raise ValueError(f"Missing base task file {root / name}")
 
     # Every optimizer and nop snapshot relies on the same collected workspace.
-    path = task / "task.toml"
+    path = root / "task.toml"
     config = TaskConfig.model_validate_toml(path.read_text())
-    for artifact in normalize_artifact_entries(config.artifacts):
-        if effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
+    for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
+        if harbor_artifacts.effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
             continue
         if artifact.source.rstrip("/") == "/app":
             if artifact.destination not in (None, "app"):

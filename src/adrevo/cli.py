@@ -168,9 +168,6 @@ def run(
         help="Total race budget across all tiers.",
     ),
     coordination: str | None = typer.Option(None, help="independent, peer or centralized"),
-    workers: int | None = typer.Option(
-        None, "--workers", "-w", min=1, help="Limit each tier to its first N worker slots."
-    ),
     results_dir: Path | None = typer.Option(
         None, help="Base directory for results, grouped by task name."
     ),
@@ -186,21 +183,6 @@ def run(
         settings.max_races = races
     if coordination is not None:
         settings.coordination = coordination
-    # Cap slots in assignment order. For example, a limit of three on
-    # [two cheap, two expensive] keeps two cheap workers and one expensive.
-    if workers is not None:
-        tiers = []
-        for tier in settings.tiers:
-            remaining = workers
-            assignments = []
-            for assignment in tier.assignments:
-                copies = min(assignment.copies, remaining)
-                assignments.append(replace(assignment, copies=copies))
-                remaining -= copies
-                if remaining == 0:
-                    break
-            tiers.append(replace(tier, assignments=tuple(assignments)))
-        settings.tiers = tuple(tiers)
 
     if ray_ip and ray_address:
         raise typer.BadParameter("Choose either --ray-address or --ray-ip.")
@@ -226,5 +208,3 @@ def run(
             typer.echo(f"Best {settings.score_key}: {result.best_score} at {result.root / 'best.tar.gz'}")
         else:
             typer.echo("No valid candidate.")
-        if result.guidance_id:
-            typer.echo(f"Latest distillation: {result.path(result.guidance_id)}")

@@ -1,7 +1,7 @@
 """Optimize the benchmark and score the collected implementation.
 
 The original Dockerfile installs environment/app/ at /app. The worker starts
-from a previous winner or starter code, with any new guidance overlaid. The
+from a task snapshot that already includes any distilled AGENTS.md. The
 prompt includes the assigned strategy and any verified starting score.
 
 Harbor collects /app and runs the original verifier. Only a nonempty
@@ -13,17 +13,17 @@ from tempfile import TemporaryDirectory
 
 import ray
 
-from adrevo.experiment import package_experiment, restore_task
-from adrevo.harbor import execute, write_job
+from adrevo import harbor
+from adrevo.experiment import extract_task, package_experiment
 
 
 def build_optimization(
-    task: Path, initial: bytes, source: bytes | None, *,
-    guidance: str | None, strategy: str, parent_score: float | None,
+    root: Path, snapshot: bytes, *,
+    strategy: str, parent_score: float | None,
 ) -> None:
     """Build the scored task. The Dockerfile installs environment/app/ at /app.
 
-    task/
+    Worker root/
         instruction.md       original objective, strategy and starting score
         task.toml            original benchmark configuration
         environment/
@@ -32,8 +32,8 @@ def build_optimization(
         tests/               original trusted verifier
         solution/            original reference solution, when present
     """
-    restore_task(task, initial, source, guidance=guidance)
-    instruction = task / "instruction.md"
+    extract_task(snapshot, root)
+    instruction = root / "instruction.md"
     target = (
         f"The verified starting score is {parent_score}."
         if parent_score is not None else "Start fresh."
@@ -54,10 +54,8 @@ validate and score the final submission.
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_optimization(
-    initial: bytes,
-    source: bytes | None,
+    snapshot: bytes,
     *,
-    guidance: str | None,
     settings: dict,
     metadata: dict,
     strategy: str,
@@ -70,14 +68,14 @@ def run_optimization(
         root = Path(directory).resolve()
         # Every worker sees the same code and guidance but its own strategy.
         build_optimization(
-            root / "task", initial, source, guidance=guidance,
+            root, snapshot,
             strategy=strategy, parent_score=metadata["parent_score"],
         )
 
         # Harbor lets the agent experiment locally, then runs the task's
         # verifier to judge the final submission on the common objective.
-        write_job(root, settings)
-        execute(root, stop, metadata)
+        harbor.write_job(root, settings)
+        harbor.execute(root, stop, metadata)
 
         # Preserve unsuccessful trials too, so later planners can learn from them.
         metadata["score"] = read_optimization(metadata, score_key, valid_key)

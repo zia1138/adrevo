@@ -4,10 +4,10 @@ from time import monotonic
 
 import ray
 
+from adrevo import harbor
 from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.coordination import coordinate
-from adrevo.harbor import Cancellation, finish, save_return
 from adrevo.optimization import run_optimization
 from adrevo.project import load_template
 
@@ -31,7 +31,7 @@ def race(archive: Archive, tier: Tier) -> dict | None:
 
     # 2. Launch independent Harbor trials from the same checkpoint so one
     # worker's edits cannot change another worker's starting conditions.
-    stop = Cancellation.remote()
+    stop = harbor.Cancellation.remote()
     # Map metadata refs to tarball refs so ray.wait sees only the small results.
     pending = {}
     completed = []
@@ -41,9 +41,7 @@ def race(archive: Archive, tier: Tier) -> dict | None:
             metadata = archive.metadata("optimize", template, tier, slot)
             metadata["strategy_id"] = strategy_id
             data_ref, meta_ref = run_optimization.remote(
-                archive.initial,
                 archive.incumbent,
-                guidance=archive.guidance_for_race,
                 settings=load_template(template),
                 metadata=metadata,
                 strategy=text,
@@ -60,7 +58,7 @@ def race(archive: Archive, tier: Tier) -> dict | None:
     finally:
         # Signal cancellation before retrieving the triggering worker's bytes.
         # Include verified results which arrived while other workers shut down.
-        finish(pending, completed, stop, archive)
+        harbor.finish(pending, completed, stop, archive)
 
     # 4. Rank all verified, reusable submissions after teardown. The first
     # improvement may have triggered cancellation while a better trial was
@@ -105,6 +103,6 @@ def wait_for_winner(archive: Archive, tier: Tier, pending: dict, completed: list
                     deadline = grace_end
                     reason = "grace"
 
-        save_return(pending, ref, metadata, archive)
+        harbor.save_return(pending, ref, metadata, archive)
         completed.append(metadata)
     return "all_finished"

@@ -1,8 +1,8 @@
 """Portable Harbor experiments. All transport values are ordinary tar.gz bytes.
 
-Each worker stages task/, job.yaml and jobs/ in a local temporary directory.
-Packaging promotes task/ to the tar root, includes the original jobs/ tree
-and adds metadata.json plus a replayable job.yaml. The same metadata goes
+The worker's temporary directory is the Harbor task and the archive root.
+Packaging keeps jobs/ in place, adds metadata.json and rewrites job.yaml
+with relative paths for replay. The same metadata goes
 to Ray as a separate return value for quick access to the verifier score.
 """
 
@@ -26,16 +26,16 @@ def write_json(path: Path, data: dict) -> None:
     temp.replace(path)
 
 
-def pack(task: Path, *, extras: tuple[Path, ...] = ()) -> bytes:
+def pack(root: Path) -> bytes:
     """Build a portable tarball of regular files and directories in memory."""
     def regular(member):
         return member if member.isfile() or member.isdir() else None
 
     buffer = BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=3) as tar:
-        for path in [*extras, *sorted(task.iterdir())]:
-            if path.exists():
-                tar.add(path, arcname=path.name, filter=regular)
+        # Put metadata first so readers can locate artifacts without scanning jobs/.
+        for path in sorted(root.iterdir(), key=lambda p: (p.name != "metadata.json", p.name)):
+            tar.add(path, arcname=path.name, filter=regular)
     return buffer.getvalue()
 
 
@@ -46,19 +46,25 @@ def package_experiment(root: Path, metadata: dict) -> bytes:
     settings.update(tasks=[{"path": "./"}], jobs_dir="jobs")
     settings.pop("job_name", None)
     job.write_text(yaml.safe_dump(settings, sort_keys=False))
-    record = root / "metadata.json"
-    write_json(record, metadata)
-    # Put metadata first so a reader can locate artifacts without scanning the tar.
-    return pack(root / "task", extras=(record, job, root / "jobs"))
+    write_json(root / "metadata.json", metadata)
+    return pack(root)
 
 
-def read_text(data: bytes, path: str) -> str:
-    """Read a single regular file from a portable experiment."""
+def read_file(data: bytes, path: str) -> bytes | None:
+    """Return a regular file's contents, distinguishing an empty file from a deletion."""
     with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
         for member in tar:
             if member.name == path and member.isfile():
-                return tar.extractfile(member).read().decode()
-    raise ValueError(f"Missing file in experiment: {path}")
+                return tar.extractfile(member).read()
+    return None
+
+
+def read_text(data: bytes, path: str) -> str:
+    """Read a required text file from a portable experiment."""
+    contents = read_file(data, path)
+    if contents is None:
+        raise ValueError(f"Missing file in experiment: {path}")
+    return contents.decode()
 
 
 def read_metadata(data: bytes) -> dict:
@@ -72,7 +78,7 @@ def read_metadata(data: bytes) -> dict:
 
 
 def extract_task(data: bytes, destination: Path) -> None:
-    """Restore only the original task, excluding results and replay settings."""
+    """Restore only the task inputs, excluding results and replay settings."""
     extract_tree(data, destination, task_only=True)
 
 
@@ -86,7 +92,8 @@ def extract_tree(
     data: bytes, destination: Path, prefix: Path = Path("."), *, task_only: bool = False,
 ) -> None:
     """Restore regular files below prefix, optionally limiting the root to task inputs."""
-    destination.mkdir(parents=True)
+    # Task extraction targets an existing, empty temporary directory.
+    destination.mkdir(parents=True, exist_ok=task_only)
     with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
         for member in tar:
             name = Path(member.name)
@@ -99,30 +106,34 @@ def extract_tree(
                 tar.extract(member.replace(name=str(relative)), destination, filter="data")
 
 
-def restore_task(
-    task: Path, initial: bytes, source: bytes | None, *, guidance: str | None = None,
-) -> None:
-    """Always restore the Dockerfile and verifier from the original benchmark."""
-    extract_task(initial, task)
-    restore_app(task / "environment" / "app", initial, source, guidance=guidance)
-
-
-def restore_app(
-    app: Path, initial: bytes, source: bytes | None, *, guidance: str | None,
-) -> None:
-    """Restore the selected implementation, then overlay any new AGENTS.md."""
-    if source is not None:
-        # Replace the entire workspace so deleted files stay deleted.
-        if app.exists():
-            shutil.rmtree(app)
-        extract_artifact(source, "/app", app)
+def winning_snapshot(initial: bytes, trial: bytes, winner: dict) -> bytes:
+    """Keep the trusted benchmark and replace its entire app with the verified output."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        extract_task(initial, root)
+        app = root / "environment" / "app"
+        # A winner may have deleted starter files. Never merge the two trees.
+        shutil.rmtree(app)
+        extract_artifact(trial, "/app", app)
         if not any(app.iterdir()):
-            raise ValueError("Missing incumbent workspace")
-    elif not app.exists():
-        extract_tree(initial, app, Path("environment/app"))
+            raise ValueError(f"Missing workspace in {winner['id']}")
+        write_nop_job(root)
+        write_json(root / "metadata.json", {"experiment": winner["id"], "score": winner["score"]})
+        return pack(root)
 
-    if guidance is not None:
-        (app / "AGENTS.md").write_text(guidance)
+
+def with_agents_md(snapshot: bytes, contents: bytes | None) -> bytes:
+    """Replace AGENTS.md in a new snapshot, preserving deletions on restart."""
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        extract_task(snapshot, root)
+        path = root / "environment" / "app" / "AGENTS.md"
+        if contents is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(contents)
+        write_nop_job(root)
+        return pack(root)
 
 
 def copy_snapshot(source: Path, dest: Path) -> None:
@@ -142,19 +153,19 @@ def copy_snapshot(source: Path, dest: Path) -> None:
 def initial_snapshot(base_task: Path) -> bytes:
     """Freeze the starter files for this search."""
     with TemporaryDirectory() as directory:
-        task = Path(directory)
+        root = Path(directory)
         for name in TASK_ENTRIES:
             source = base_task / name
             if source.exists():
-                copy_snapshot(source, task / name)
-        write_nop_job(task)
-        return pack(task)
+                copy_snapshot(source, root / name)
+        write_nop_job(root)
+        return pack(root)
 
 
-def write_nop_job(task: Path) -> None:
+def write_nop_job(root: Path) -> None:
     """Use Harbor's nop agent to evaluate a snapshot without editing the workspace."""
     settings = {
         "schema_version": 2, "tasks": [{"path": "./"}],
         "agents": [{"name": "nop"}], "retry": {"max_retries": 0},
     }
-    (task / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+    (root / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))

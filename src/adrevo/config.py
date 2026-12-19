@@ -19,7 +19,7 @@ class Transition:
 
     tier: str  # Name the current tier to stay with the same workers.
     distill: bool = False  # Write new AGENTS.md from all completed races.
-    restart: bool = False  # Return to starter code, keeping the latest guidance.
+    restart: bool = False  # Return to starter code, keeping the active AGENTS.md.
 
 
 @dataclass(frozen=True)

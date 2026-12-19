@@ -58,8 +58,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
 
         # Knowledge, implementation and worker group change independently.
         if action.distill:
-            distill(archive)
-            result["distillation_id"] = archive.guidance_id
+            result["distillation_id"] = distill(archive)
         if action.restart:
             archive.reset_implementation()
         if action.tier != tier.name:

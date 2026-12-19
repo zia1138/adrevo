@@ -16,10 +16,9 @@ supplies the verifier and build instructions for subsequent races.
 import json
 from itertools import count
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from adrevo.config import AdrevoConfig, Tier
-from adrevo.experiment import initial_snapshot, pack, restore_task, write_json, write_nop_job
+from adrevo.experiment import initial_snapshot, read_file, winning_snapshot, with_agents_md, write_json
 
 
 def write_bytes(path: Path, data: bytes) -> None:
@@ -44,8 +43,8 @@ class Archive:
         if winner_id is not None:
             rewards = archive.experiments[winner_id]["rewards"]
 
-    The starter, incumbent and global best are tarballs. Guidance is the
-    validated AGENTS.md text. The full distillation stays on disk.
+    The starter, incumbent and global best are standalone task snapshots.
+    Complete trials, including distillations, stay in experiments/ on disk.
     """
 
     def __init__(self, config: AdrevoConfig):
@@ -59,16 +58,14 @@ class Archive:
         self.races: list[dict] = []  # Completed race summaries across all tiers.
         self.recent: dict | None = None  # Last race since restart, even across tier changes.
 
-        # Active tar.gz bytes. Only an explicit restart clears the incumbent.
-        self.initial = self.save_initial(config.base_task)  # Frozen starter task.
-        self.incumbent: bytes | None = None  # Trial supplying /app for the next race.
-        self.best: bytes | None = None  # Highest-scoring trial across all tiers.
-        self.guidance: str | None = None  # Latest distilled AGENTS.md.
+        # Each worker receives one ready-to-use benchmark snapshot.
+        self.initial = self.save_initial(config.base_task)  # Immutable starter task.
+        self.incumbent = self.initial  # Active task, even before the first valid score.
+        self.best: bytes | None = None  # Exact snapshot published as best.tar.gz.
 
         # Keys into experiments for the active trials.
         self.incumbent_id: str | None = None  # Parent for the next race.
         self.best_id: str | None = None  # Source trial for best.tar.gz.
-        self.guidance_id: str | None = None  # Trial that wrote the latest guidance.
 
     @property
     def incumbent_score(self) -> float | None:
@@ -80,31 +77,28 @@ class Archive:
         """Highest verified score in the run, or None before the first valid trial."""
         return self.experiments[self.best_id]["score"] if self.best_id else None
 
-    @property
-    def guidance_for_race(self) -> str | None:
-        """Overlay new guidance once, preserving subsequent agent edits to /app."""
-        if self.incumbent_id:
-            parent = self.experiments[self.incumbent_id]
-            if parent["distillation_id"] == self.guidance_id:
-                return None
-        return self.guidance
+    def starter_snapshot(self) -> bytes:
+        """Keep only the active AGENTS.md when returning to starter code."""
+        if self.incumbent is self.initial:
+            return self.initial
+        contents = read_file(self.incumbent, "environment/app/AGENTS.md")
+        return with_agents_md(self.initial, contents)
 
     def reset_implementation(self) -> None:
-        """Drop code and recent context while keeping guidance and the global best."""
-        self.incumbent = None
+        """Start from unscored starter code while retaining the global best."""
+        self.incumbent = self.starter_snapshot()
         self.incumbent_id = None
         self.recent = None
 
     def promote(self, winner: dict, *, new_best: bool) -> None:
-        """Load the selected trial once, even when it fills both roles."""
+        """Build the next task once on the driver, before any worker sees it."""
         trial_id = winner["id"]
-        data = self.load(trial_id)
-        self.incumbent = data
+        self.incumbent = winning_snapshot(self.initial, self.load(trial_id), winner)
         self.incumbent_id = trial_id
         if new_best:
-            self.best = data
+            self.best = self.incumbent
             self.best_id = trial_id
-            self.publish_best()
+            write_bytes(self.root / "best.tar.gz", self.best)
 
     def metadata(
         self, kind: str, template: Path, tier: Tier | None = None,
@@ -120,8 +114,7 @@ class Archive:
 
         Race trials also carry a one-based race number,
         the tier name, and the incumbent's parent_id and parent_score. Both
-        parent fields are None on a fresh start. distillation_id identifies
-        the latest guidance available to this workspace, if any.
+        parent fields are None on a fresh start.
 
         The optimizer adds strategy_id to link its proposal or portfolio.
         Distillation spans multiple races and adds their numbers as races.
@@ -130,7 +123,7 @@ class Archive:
         record = {
             "id": f"{next(self.sequence):06d}-{kind}", "kind": kind,
             "job_template": template.name, "coordination": self.config.coordination,
-            "worker": slot, "round": round_no, "distillation_id": self.guidance_id,
+            "worker": slot, "round": round_no,
         }
         if tier is not None:
             record.update(
@@ -161,12 +154,11 @@ class Archive:
         """Write search.json with race summaries and optional experiment IDs.
 
         best identifies the highest scoring optimization across all tiers.
-        distillation identifies the latest guidance. Both IDs can be used
-        with load() to fetch the original trial tarball.
+        Each race that triggered distillation records its distillation_id.
         """
         write_json(self.root / "search.json", {
             "best": self.best_id, "best_score": self.best_score,
-            "incumbent": self.incumbent_id, "distillation": self.guidance_id,
+            "incumbent": self.incumbent_id,
             "races": self.races,
         })
 
@@ -176,13 +168,3 @@ class Archive:
         data = initial_snapshot(base_task)
         write_bytes(destination, data)
         return data
-
-    def publish_best(self) -> None:
-        """Build the runnable nop snapshot from the best verified output."""
-        with TemporaryDirectory() as directory:
-            task = Path(directory) / "task"
-            restore_task(task, self.initial, self.best)
-            write_nop_job(task)
-            # This snapshot links back to the full trial record by experiment ID.
-            write_json(task / "metadata.json", {"experiment": self.best_id, "score": self.best_score})
-            write_bytes(self.root / "best.tar.gz", pack(task))
