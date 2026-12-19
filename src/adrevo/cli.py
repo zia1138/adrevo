@@ -1,6 +1,7 @@
 """Load the project's Python configuration and run Harbor evolution on Ray."""
 
 import math
+import os
 import runpy
 import signal
 from contextlib import contextmanager
@@ -176,9 +177,12 @@ def _load_project_config(
 @contextmanager
 def _ray_session(address: str | None, debug: bool):
     """Keep Ray connected through cancellation, teardown and archival."""
-    runtime_env = None
+    env_vars = {}
     if debug:
-        runtime_env = {"env_vars": {"RAY_DEBUG": "1", "RAY_DEBUG_POST_MORTEM": "1"}}
+        env_vars.update({"RAY_DEBUG": "1", "RAY_DEBUG_POST_MORTEM": "1"})
+    if debug_dir := os.environ.get("ADREVO_DEBUG_DIR"):
+        env_vars["ADREVO_DEBUG_DIR"] = str(Path(debug_dir).resolve())
+    runtime_env = {"env_vars": env_vars} if env_vars else None
     ray.init(address=address, runtime_env=runtime_env)
     # Give SIGTERM the same stack unwinding as Ctrl-C so active batches can
     # signal Harbor and archive the results before Ray disconnects.
@@ -207,7 +211,10 @@ def run(
     ray_address: str | None = typer.Option(None, help="Ray cluster address."),
     ray_ip: str | None = typer.Option(None, help="Ray Client host."),
     ray_port: int = typer.Option(10001, min=1, max=65535),
-    ray_debug: bool = typer.Option(False, help="Enable Ray debugging."),
+    ray_debug: bool = typer.Option(
+        False,
+        help="Enable Ray debugging. Forward ADREVO_DEBUG_DIR to keep worker temp directories.",
+    ),
 ) -> None:
     """Maximize a Harbor reward through tiered races and AGENTS.md distillation."""
     settings = _load_project_config(task_dir, config, non_interactive)

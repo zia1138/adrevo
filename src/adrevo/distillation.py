@@ -7,12 +7,12 @@ installing it over either the incumbent or the starter code.
 """
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import ray
 
 from adrevo import harbor
 from adrevo.archive import Archive
+from adrevo.harbor import HarborTempDir
 from adrevo.tarball import (
     extract_tree, extract_trial_files, pack, package_trial, read_text,
     with_agents_md, write_json,
@@ -29,8 +29,7 @@ def build_distillation_history(archive: Archive) -> bytes:
     distiller through the active AGENTS.md in the starter snapshot.
     """
     numbers = {race["number"] for race in archive.race_history}
-    with TemporaryDirectory(prefix="adrevo-history-") as directory:
-        root = Path(directory)
+    with HarborTempDir(prefix="adrevo-history-") as root:
         write_json(root / "outcomes.json", {"races": archive.race_history})
         for trial_id, metadata in archive.trial_history.items():
             if metadata.get("race") not in numbers:
@@ -86,8 +85,7 @@ def run_distillation(
     *, settings: dict, metadata: dict, image: str, timeout_sec: float,
 ) -> tuple[bytes, dict]:
     """Build and run one distillation, then package it before cleanup."""
-    with TemporaryDirectory(prefix="adrevo-distill-") as directory:
-        root = Path(directory).resolve()
+    with HarborTempDir(prefix="adrevo-distill-") as root:
         build_distillation(
             root, snapshot, history,
             image=image, timeout_sec=timeout_sec,

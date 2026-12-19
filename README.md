@@ -41,6 +41,12 @@ Define `get_adrevo_config()` in the project’s `config.py`. Create and return a
 
 CLI paths in the Python config resolve from the project directory. Use `--config` to select a different Python file, `--results-dir` to write under a new base directory grouped by project name, and `--ray-address` to connect to a cluster. `--max-races` applies across the entire search. Each race can involve many paid trials.
 
+To keep worker and Harbor temporary directories on disk for debugging, set `ADREVO_DEBUG_DIR` before running `adrevo`. When initializing Ray, `adrevo` forwards the resolved path to Ray workers so temporary directories are created and preserved there instead of being deleted on exit. This is independent of `--ray-debug` (which enables Ray's interactive and post-mortem debugger via `RAY_DEBUG` and `RAY_DEBUG_POST_MORTEM`), and can be combined with `--ray-debug` so generated task files remain inspectable after a worker pauses or exits.
+
+```bash
+ADREVO_DEBUG_DIR=./adrevo_debug uv run adrevo run examples/circle_packing --config config_simple.py --verbose
+```
+
 Choose one coordination policy for the run.
 
 - `independent` gives each worker one proposal trial.

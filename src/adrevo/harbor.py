@@ -1,11 +1,13 @@
 """Build and run Harbor jobs, then retrieve worker results without persisting them."""
 
 import math
+import os
 import signal
 import subprocess
-from collections.abc import Iterator
-from contextlib import suppress
+from collections.abc import Iterator, Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 import ray
@@ -58,6 +60,21 @@ else
 fi
 """)
     test.chmod(0o755)
+
+
+@contextmanager
+def HarborTempDir(prefix: str | None = None) -> Generator[Path]:
+    """Yield a resolved working directory, persisting under ADREVO_DEBUG_DIR if set."""
+    debug_root = os.environ.get("ADREVO_DEBUG_DIR")
+    if debug_root:
+        debug_path = Path(debug_root).resolve()
+        debug_path.mkdir(parents=True, exist_ok=True)
+        dir_arg: str | None = str(debug_path)
+    else:
+        dir_arg = None
+
+    with TemporaryDirectory(prefix=prefix, dir=dir_arg, delete=not debug_root) as directory:
+        yield Path(directory).resolve()
 
 
 def read_verified_file(data: bytes, metadata: dict, output: str) -> str:

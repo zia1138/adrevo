@@ -9,11 +9,11 @@ workspace with a passing validity metric and finite score can seed a race.
 """
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import ray
 
 from adrevo import harbor
+from adrevo.harbor import HarborTempDir
 from adrevo.tarball import extract_task, package_trial
 
 
@@ -64,8 +64,7 @@ def run_optimization(
     stop,
 ) -> tuple[bytes, dict]:
     """Only a verified implementation with a collected workspace can seed a race."""
-    with TemporaryDirectory(prefix="adrevo-optimize-") as directory:
-        root = Path(directory).resolve()
+    with HarborTempDir(prefix="adrevo-optimize-") as root:
         # Every worker sees the same code and guidance but its own strategy.
         build_optimization(
             root, snapshot,

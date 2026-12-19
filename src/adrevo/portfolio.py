@@ -8,13 +8,13 @@ strategies share the generator's trial ID.
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import ray
 
 from adrevo import harbor
 from adrevo.archive import Archive
 from adrevo.config import Tier
+from adrevo.harbor import HarborTempDir
 from adrevo.tarball import extract_tree, package_trial, read_text
 
 OUTPUT = "strategies.json"
@@ -62,8 +62,7 @@ def run_portfolio(
     workers: list[dict],
 ) -> tuple[bytes, dict]:
     """Build and run one portfolio, then package it before cleanup."""
-    with TemporaryDirectory(prefix="adrevo-portfolio-") as directory:
-        root = Path(directory).resolve()
+    with HarborTempDir(prefix="adrevo-portfolio-") as root:
         build_portfolio(
             root, snapshot, evidence,
             image=image, timeout_sec=timeout_sec,

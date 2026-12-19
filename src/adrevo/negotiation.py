@@ -8,13 +8,13 @@ before routing them to the next round or the optimizer in the same slot.
 
 import json
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import ray
 
 from adrevo import harbor
 from adrevo.archive import Archive
 from adrevo.config import Tier
+from adrevo.harbor import HarborTempDir
 from adrevo.tarball import extract_tree, package_trial, read_text
 
 OUTPUT = "strategy.md"
@@ -61,8 +61,7 @@ def run_negotiation(
     worker_id: int, proposals: list[str],
 ) -> tuple[bytes, dict]:
     """Build and run one negotiation, then package it before cleanup."""
-    with TemporaryDirectory(prefix="adrevo-negotiate-") as directory:
-        root = Path(directory).resolve()
+    with HarborTempDir(prefix="adrevo-negotiate-") as root:
         build_negotiation(
             root, snapshot, evidence,
             image=image, timeout_sec=timeout_sec,

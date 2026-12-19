@@ -6,13 +6,13 @@ pairs each strategy with its trial ID for negotiation or optimization.
 """
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import ray
 
 from adrevo import harbor
 from adrevo.archive import Archive
 from adrevo.config import Tier
+from adrevo.harbor import HarborTempDir
 from adrevo.tarball import extract_tree, package_trial, read_text
 
 OUTPUT = "strategy.md"
@@ -51,8 +51,8 @@ def run_proposal(
     *, settings: dict, metadata: dict, image: str, timeout_sec: float,
 ) -> tuple[bytes, dict]:
     """Build and run one proposal, then package it before cleanup."""
-    with TemporaryDirectory(prefix="adrevo-propose-") as directory:
-        root = Path(directory).resolve()
+    breakpoint()
+    with HarborTempDir(prefix="adrevo-propose-") as root:
         build_proposal(
             root, snapshot, evidence,
             image=image, timeout_sec=timeout_sec,

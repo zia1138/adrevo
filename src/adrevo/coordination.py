@@ -1,10 +1,10 @@
 """Pair each strategy with the ID of its producing trial in worker order."""
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from adrevo.archive import Archive
 from adrevo.config import Tier
+from adrevo.harbor import HarborTempDir
 from adrevo.tarball import extract_trial_files, pack, write_json
 from adrevo.negotiation import negotiate
 from adrevo.portfolio import portfolio
@@ -22,8 +22,7 @@ def build_recent_history(archive: Archive) -> bytes | None:
     if recent_race is None:
         return None
 
-    with TemporaryDirectory(prefix="adrevo-recent-") as directory:
-        root = Path(directory)
+    with HarborTempDir(prefix="adrevo-recent-") as root:
         write_json(root / "outcomes.json", {"races": [recent_race]})
         for trial_id, metadata in archive.trial_history.items():
             if metadata.get("race") != recent_race["number"]:
