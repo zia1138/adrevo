@@ -15,6 +15,7 @@ def get_adrevo_config() -> AdrevoConfig:
     claude = root / "job-claude.yaml"
     return AdrevoConfig(
         base_task=root,
+        auxiliary_image="circle-packing-pi:0.85.1",
         archive=Path.cwd() / datetime.now().strftime("results_%Y%m%d_%H%M%S") / root.name,
         start_tier="explore",
         tiers=(

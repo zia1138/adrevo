@@ -9,6 +9,8 @@ RUN chown agent:agent /app
 USER agent
 ENV UV_PROJECT_ENVIRONMENT=/home/agent/packing-venv
 RUN uv python install 3.13
+RUN curl -fsSL https://pi.dev/install.sh | sh
+ENV PATH="/home/agent/.pi/agent/bin:${PATH}"
 
 # The base task and every checkpoint use the same build instructions.
 COPY --chown=agent:agent app/ /app/

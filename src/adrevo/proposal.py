@@ -48,7 +48,6 @@ def run_proposal(
     *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one proposal, then package it before cleanup."""
-    breakpoint()
     with harbor.temp_dir(prefix="adrevo-propose-") as root:
         build_proposal(
             root, snapshot, evidence,

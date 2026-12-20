@@ -4,7 +4,9 @@ tasks:
   - path: ./
 agents:
   - name: pi
-    model_name: fireworks_ai/accounts/fireworks/models/inkling-2-small
-    base_url: https://api.fireworks.ai/inference/v1
+    kwargs:
+      skip_install: true
+    model_name: inkling-2-small
+    base_url: https://api.cerebras.ai/v1
     model_api_format: openai_chat_completions
-    model_api_key_name: FIREWORKS_API_KEY
+    model_api_key_name: CEREBRAS_API_KEY
