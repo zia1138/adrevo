@@ -78,8 +78,6 @@ class AdrevoConfig:
     coordination_seconds: float = 120
     # Harbor job that proposes one strategy per worker. Required in centralized mode.
     strategy_generator_yaml: Path | None = None
-    # Docker base image for planning and distillation. Optimization uses base_task.
-    auxiliary_image: str = "python:3.12-bookworm"
 
     score_key: str = "throughput"  # Verifier reward to maximize across valid trials.
     valid_key: str = "valid"  # Verifier reward that must equal 1 to accept /app.

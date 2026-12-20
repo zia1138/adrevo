@@ -23,7 +23,9 @@ uv run adrevo run examples/circle_packing --config config.py --coordination peer
 
 ## Harbor tasks
 
-Each linked module contains the task builder, prompt, Ray worker and output reader. Planning and distillation copy `environment/input/` to `/app/input/`. Planning inputs include `objective.md`, the current `app/` and optional `recent-race/` evidence.
+Each linked module contains the task builder, prompt, Ray worker and output reader. All tasks use the benchmark Dockerfile and the agent and verifier users from `task.toml`. Planning and distillation populate `environment/app/input/` and create an empty `environment/app/output/`. Planning inputs include `objective.md`, the current `app/` and optional `recent-race/` evidence.
+
+The Dockerfile must be able to build with just `app/` in its build context and let the agent write to `/app/output/`. Install shared tools before copying `app/` so Docker can reuse those layers across tasks on the same worker. No separate planning image is required.
 
 | Task | Inputs | Required output |
 | --- | --- | --- |

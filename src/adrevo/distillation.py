@@ -29,7 +29,6 @@ def distill(archive: Archive) -> None:
     trial = run_distillation.remote(
         snapshot, history,
         settings=harbor.load_template(template), metadata=metadata,
-        image=archive.config.auxiliary_image,
         timeout_sec=archive.config.distillation_seconds,
     )
     [record] = archive.save_trials(harbor.collect_trials([trial]))
@@ -63,13 +62,13 @@ def build_distillation_history(archive: Archive) -> bytes:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distillation(
     snapshot: bytes, history: bytes,
-    *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
+    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one distillation, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-distill-") as root:
         build_distillation(
             root, snapshot, history,
-            image=image, timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec,
         )
         harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
         harbor.execute(root, metadata)
@@ -78,11 +77,11 @@ def run_distillation(
 
 def build_distillation(
     root: Path, snapshot: bytes, history: bytes,
-    *, image: str, timeout_sec: float,
+    *, timeout_sec: float,
 ) -> None:
     """Collect guidance for the next race in /app/output/AGENTS.md.
 
-    environment/input/
+    environment/app/input/
         objective.md
         app/                 starter code with the active AGENTS.md, if present
         history/
@@ -94,10 +93,7 @@ def build_distillation(
                 verifier/test-stdout.txt    verifier log, if available
                 artifacts/app/              collected workspace or planner output/
     """
-    inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
-    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    inputs = harbor.prepare_auxiliary_app(root, snapshot)
     tarball.extract_tree(history, inputs / "history")
 
     prompt = """Read objective.md, the starter workspace in app/, any prior
@@ -107,8 +103,7 @@ Extract verified techniques, correctness invariants, failures, conditions,
 bottlenecks and architectural limitations. Distinguish evidence from hypotheses.
 Cite trial IDs and include useful code snippets where justified.
 An unfinished trial provides no verdict on its hypothesis."""
-    harbor.write_dockerfile(root, image)
-    harbor.write_task_config(root, timeout_sec)
+    harbor.write_task_config(root, snapshot, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

@@ -29,7 +29,6 @@ def portfolio(archive: Archive, tier: Tier, evidence: bytes | None) -> list[tupl
         archive.incumbent, evidence,
         settings=harbor.load_template(template),
         metadata=archive.create_metadata("portfolio", template, tier),
-        image=archive.config.auxiliary_image,
         timeout_sec=archive.config.coordination_seconds,
         workers=slots,
     )
@@ -60,14 +59,14 @@ def worker_specs(tier: Tier) -> list[dict]:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_portfolio(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
+    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
     workers: list[dict],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one portfolio, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-portfolio-") as root:
         build_portfolio(
             root, snapshot, evidence,
-            image=image, timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec,
             workers=workers,
         )
         harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
@@ -77,20 +76,17 @@ def run_portfolio(
 
 def build_portfolio(
     root: Path, snapshot: bytes, evidence: bytes | None,
-    *, image: str, timeout_sec: float, workers: list[dict],
+    *, timeout_sec: float, workers: list[dict],
 ) -> None:
     """Collect a JSON array in /app/output/strategies.json.
 
-    environment/input/
+    environment/app/input/
         objective.md
         app/
         recent-race/         optional
         workers.json         ordered public descriptions of the optimizer slots
     """
-    inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
-    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    inputs = harbor.prepare_auxiliary_app(root, snapshot)
     if evidence is not None:
         tarball.extract_tree(evidence, inputs / "recent-race")
     (inputs / "workers.json").write_text(json.dumps(workers, indent=2) + "\n")
@@ -104,8 +100,7 @@ each worker a starting hypothesis and room to experiment.
 
 Return a JSON array of exactly {count} nonempty strings in worker order.
 Omit Markdown fences and any additional prose."""
-    harbor.write_dockerfile(root, image)
-    harbor.write_task_config(root, timeout_sec)
+    harbor.write_task_config(root, snapshot, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

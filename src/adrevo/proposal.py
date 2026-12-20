@@ -28,7 +28,6 @@ def propose(
                 archive.incumbent, evidence,
                 settings=harbor.load_template(template),
                 metadata=archive.create_metadata("propose", template, tier, slot),
-                image=archive.config.auxiliary_image,
                 timeout_sec=archive.config.coordination_seconds,
             )
             trials.append(trial)
@@ -45,13 +44,13 @@ def propose(
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_proposal(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
+    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one proposal, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-propose-") as root:
         build_proposal(
             root, snapshot, evidence,
-            image=image, timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec,
         )
         harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
         harbor.execute(root, metadata)
@@ -60,27 +59,23 @@ def run_proposal(
 
 def build_proposal(
     root: Path, snapshot: bytes, evidence: bytes | None,
-    *, image: str, timeout_sec: float,
+    *, timeout_sec: float,
 ) -> None:
     """Collect one independent hypothesis in /app/output/strategy.md.
 
-    environment/input/
+    environment/app/input/
         objective.md
         app/
         recent-race/         optional evidence from the preceding race
     """
-    inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
-    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    inputs = harbor.prepare_auxiliary_app(root, snapshot)
     if evidence is not None:
         tarball.extract_tree(evidence, inputs / "recent-race")
 
     prompt = """Read objective.md, the app/ workspace, any AGENTS.md and recent-race/
 if present. Independently propose a promising engineering strategy. Briefly
 explain the hypothesis, likely benefit and first experiment."""
-    harbor.write_dockerfile(root, image)
-    harbor.write_task_config(root, timeout_sec)
+    harbor.write_task_config(root, snapshot, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

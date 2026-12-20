@@ -33,7 +33,6 @@ def negotiate(
                 archive.incumbent, evidence,
                 settings=harbor.load_template(template),
                 metadata=archive.create_metadata("negotiate", template, tier, slot, round_no),
-                image=archive.config.auxiliary_image,
                 timeout_sec=archive.config.coordination_seconds,
                 worker_id=slot, proposals=proposals,
             )
@@ -51,14 +50,14 @@ def negotiate(
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_negotiation(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: TrialMetadata, image: str, timeout_sec: float,
+    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
     worker_id: int, proposals: list[str],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one negotiation, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-negotiate-") as root:
         build_negotiation(
             root, snapshot, evidence,
-            image=image, timeout_sec=timeout_sec,
+            timeout_sec=timeout_sec,
             worker_id=worker_id, proposals=proposals,
         )
         harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
@@ -68,20 +67,17 @@ def run_negotiation(
 
 def build_negotiation(
     root: Path, snapshot: bytes, evidence: bytes | None,
-    *, image: str, timeout_sec: float, worker_id: int, proposals: list[str],
+    *, timeout_sec: float, worker_id: int, proposals: list[str],
 ) -> None:
     """Collect a revised strategy in /app/output/strategy.md.
 
-    environment/input/
+    environment/app/input/
         objective.md
         app/
         recent-race/         optional
         proposals.json       previous round keyed by zero-based worker ID
     """
-    inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
-    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    inputs = harbor.prepare_auxiliary_app(root, snapshot)
     if evidence is not None:
         tarball.extract_tree(evidence, inputs / "recent-race")
     by_worker = dict(enumerate(proposals))
@@ -94,8 +90,7 @@ and recent-race/ if present for context.
 Revise your own strategy to complement the others. When two proposals overlap,
 the lower ID keeps its direction by default. The higher ID should diversify
 unless replication is especially valuable. Return only your own proposal."""
-    harbor.write_dockerfile(root, image)
-    harbor.write_task_config(root, timeout_sec)
+    harbor.write_task_config(root, snapshot, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

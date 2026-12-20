@@ -1,9 +1,11 @@
 """Build and run Harbor jobs, then retrieve worker results without persisting them."""
 
+import json
 import math
 import os
 import signal
 import subprocess
+import tomllib
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -18,14 +20,20 @@ from adrevo import tarball
 from adrevo.records import TrialMetadata
 
 
-def write_dockerfile(root: Path, image: str) -> None:
-    """Install the builder's input tree and create an empty answer directory."""
+def prepare_auxiliary_app(root: Path, snapshot: bytes) -> Path:
+    """Reuse the benchmark Dockerfile and return the input directory for the builder.
+
+    The Dockerfile copies environment/app/ to /app. Planners and distillers
+    see the implementation under /app/input/app/ and write to /app/output/.
+    """
     env = root / "environment"
-    (env / "Dockerfile").write_text(f"""FROM {image}
-WORKDIR /app
-COPY input/ /app/input/
-RUN mkdir -p /app/output
-""")
+    inputs = env / "app" / "input"
+    inputs.mkdir(parents=True)
+    (env / "app" / "output").mkdir()
+    (env / "Dockerfile").write_text(tarball.read_text(snapshot, "environment/Dockerfile"))
+    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
+    tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
+    return inputs
 
 
 def write_instruction(root: Path, prompt: str, *, output: str) -> None:
@@ -38,14 +46,16 @@ implement the optimization or run the evaluator. Write your answer to
 """)
 
 
-def write_task_config(root: Path, timeout_sec: float) -> None:
-    """Budget the agent separately from the short file check."""
-    (root / "task.toml").write_text(f"""schema_version = "1.4"
-[agent]
-timeout_sec = {float(timeout_sec)}
-[verifier]
-timeout_sec = 30.0
-""")
+def write_task_config(root: Path, snapshot: bytes, timeout_sec: float) -> None:
+    """Keep the benchmark's execution users but give each phase its own timeout."""
+    base = tomllib.loads(tarball.read_text(snapshot, "task.toml"))
+    lines = ['schema_version = "1.4"']
+    for phase, seconds in (("agent", timeout_sec), ("verifier", 30.0)):
+        lines.extend([f"[{phase}]", f"timeout_sec = {float(seconds)}"])
+        user = base.get(phase, {}).get("user")
+        if user is not None:
+            lines.append(f"user = {json.dumps(user, ensure_ascii=False)}")
+    (root / "task.toml").write_text("\n".join(lines) + "\n")
 
 
 def write_file_verifier(root: Path, *, output: str) -> None:
