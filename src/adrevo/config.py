@@ -78,6 +78,3 @@ class AdrevoConfig:
     coordination_seconds: float = 120
     # Harbor job that proposes one strategy per worker. Required in centralized mode.
     strategy_generator_yaml: Path | None = None
-
-    score_key: str = "throughput"  # Verifier reward to maximize across valid trials.
-    valid_key: str = "valid"  # Verifier reward that must equal 1 to accept /app.

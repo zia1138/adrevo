@@ -21,11 +21,21 @@ The full [example configuration](examples/circle_packing/config.py) includes Cod
 uv run adrevo run examples/circle_packing --config config.py --coordination peer --verbose
 ```
 
+## Verify task layouts
+
+```bash
+uv run adrevo verify examples/circle_packing --config config_simple.py
+```
+
+This builds all five tasks locally and runs each with Harbor's `nop` agent, without starting Ray, creating a search archive or calling a model. A temporary verifier checks that the agent can read the starter files and task inputs and write to the expected directory. Each check earns 1 on success and 0 on a failed filesystem check. The command exits nonzero if any check fails. Set `ADREVO_DEBUG_DIR` to keep the generated tasks and logs.
+
+Verification requires Docker. When the verifier and agent run as different users, the image needs `runuser`. The checks do not run the benchmark evaluator or validate model credentials.
+
 ## Harbor tasks
 
-Each linked module contains the task builder, prompt, Ray worker and output reader. All tasks use the benchmark Dockerfile and the agent and verifier users from `task.toml`. Planning and distillation populate `environment/app/input/` and create an empty `environment/app/output/`. Planning inputs include `objective.md`, the current `app/` and optional `recent-race/` evidence.
+Each linked module contains the task builder, prompt, Ray worker and output reader. Optimization uses the benchmark's own Dockerfile and execution users. For planning and distillation, [harbor.py](src/adrevo/harbor.py) writes the same Dockerfile into each task. It runs the agent as `agent` and the verifier as `root`.
 
-The Dockerfile must be able to build with just `app/` in its build context and let the agent write to `/app/output/`. Install shared tools before copying `app/` so Docker can reuse those layers across tasks on the same worker. No separate planning image is required.
+The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/output/` before copying `environment/input/` to `/app/input/`. Docker can reuse the installation layers on the same builder when inputs change. No manual build or image tag is required. Planning inputs include `objective.md`, the current `app/` and optional `recent-race/` evidence.
 
 | Task | Inputs | Required output |
 | --- | --- | --- |
@@ -39,7 +49,9 @@ For planning and distillation, Harbor checks that the answer file exists and has
 
 ## Configure a search
 
-Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Workers bind each template to a private task and output directory with one sample and zero retries.
+Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Every job runs one sample with zero retries in a private task and output directory.
+
+Optimization keeps the project's job settings. For planning and distillation, Adrevo builds a fresh Docker job using the selected harness, model, endpoint, credential references, agent environment variables and harness options. Adrevo sets `skip_install: true` for Pi and lets Harbor install other harnesses. The generated `task.toml` sets the timeouts, and Harbor collects only `/app/output`.
 
 CLI paths in the Python config resolve from the project directory. Use `--config` to select a different Python file, `--results-dir` to write under a new base directory grouped by project name, and `--ray-address` to connect to a cluster. `--max-races` applies across the entire search. Each race can involve many paid trials.
 
@@ -68,7 +80,7 @@ source = "/app"
 
 `adrevo run` checks this declaration before starting Ray. A job YAML alone cannot supply it. The [example task](examples/circle_packing/task.toml) excludes generated results, virtual environments and caches. Archives keep regular files and directories only.
 
-Each race starts all optimizers from the same workspace and gives each its assigned strategy. The verifier writes numeric rewards to `/logs/verifier/reward.json`. Adrevo requires `valid_key` equal to 1 and maximizes the finite value at `score_key`. Circle packing uses `valid` and `combined_score`.
+Each race starts all optimizers from the same workspace and gives each its assigned strategy. The verifier writes numeric metrics such as `{"valid": 1, "reward": 2.51}` to `/logs/verifier/reward.json`. Adrevo maximizes the finite `reward` only when `valid` equals 1 and Harbor collected a usable workspace. Circle packing maps the evaluator's `correct` flag to `valid` and `combined_score` to `reward`.
 
 The first valid winner establishes the incumbent. Any strictly higher score replaces it and resets the consecutive failure count. Ties count as misses. When promoting a winner, the driver **replaces** `environment/app/` in a copy of the starter task with the winner's collected workspace, so deleted files stay deleted. The original task still supplies the Dockerfile, objective and trusted tests. The global best tracks the highest verified score across all tiers.
 

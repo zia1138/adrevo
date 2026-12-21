@@ -25,7 +25,5 @@ def get_adrevo_config() -> AdrevoConfig:
         # Both transitions keep the current code and skip distillation.
         distiller_yaml=job,
         coordination="independent",
-        score_key="combined_score",
-        valid_key="valid",
         max_races=1,
     )

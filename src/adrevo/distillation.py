@@ -28,7 +28,7 @@ def distill(archive: Archive) -> None:
     history = build_distillation_history(archive)
     trial = run_distillation.remote(
         snapshot, history,
-        settings=harbor.load_template(template), metadata=metadata,
+        agent=harbor.load_agent(template), metadata=metadata,
         timeout_sec=archive.config.distillation_seconds,
     )
     [record] = archive.save_trials(harbor.collect_trials([trial]))
@@ -62,7 +62,7 @@ def build_distillation_history(archive: Archive) -> bytes:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distillation(
     snapshot: bytes, history: bytes,
-    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one distillation, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-distill-") as root:
@@ -70,7 +70,7 @@ def run_distillation(
             root, snapshot, history,
             timeout_sec=timeout_sec,
         )
-        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
+        harbor.write_auxiliary_job(root, agent)
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
@@ -81,7 +81,7 @@ def build_distillation(
 ) -> None:
     """Collect guidance for the next race in /app/output/AGENTS.md.
 
-    environment/app/input/
+    environment/input/
         objective.md
         app/                 starter code with the active AGENTS.md, if present
         history/
@@ -93,7 +93,7 @@ def build_distillation(
                 verifier/test-stdout.txt    verifier log, if available
                 artifacts/app/              collected workspace or planner output/
     """
-    inputs = harbor.prepare_auxiliary_app(root, snapshot)
+    inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
     tarball.extract_tree(history, inputs / "history")
 
     prompt = """Read objective.md, the starter workspace in app/, any prior
@@ -103,7 +103,8 @@ Extract verified techniques, correctness invariants, failures, conditions,
 bottlenecks and architectural limitations. Distinguish evidence from hypotheses.
 Cite trial IDs and include useful code snippets where justified.
 An unfinished trial provides no verdict on its hypothesis."""
-    harbor.write_task_config(root, snapshot, timeout_sec)
+    harbor.write_auxiliary_dockerfile(root)
+    harbor.write_task_config(root, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

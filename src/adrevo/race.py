@@ -37,8 +37,6 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
                 settings=harbor.load_template(template),
                 metadata=metadata,
                 strategy=text,
-                score_key=archive.config.score_key,
-                valid_key=archive.config.valid_key,
                 stop=stop,
             )
             trials.append(trial)

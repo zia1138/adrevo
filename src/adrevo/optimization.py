@@ -23,8 +23,6 @@ def run_optimization(
     settings: dict,
     metadata: TrialMetadata,
     strategy: str,
-    score_key: str,
-    valid_key: str,
     stop,
 ) -> tuple[bytes, TrialMetadata]:
     """Only a verified implementation with a collected workspace can seed a race."""
@@ -37,11 +35,11 @@ def run_optimization(
 
         # Harbor lets the agent experiment locally, then runs the task's
         # verifier to judge the final submission on the common objective.
-        harbor.write_job(root, settings)
+        harbor.write_optimization_job(root, settings)
         harbor.execute_race_trial(root, metadata, stop)
 
         # Preserve unsuccessful trials too, so later planners can learn from them.
-        metadata["score"] = read_optimization(metadata, score_key, valid_key)
+        metadata["score"] = read_optimization(metadata)
         return tarball.package_trial(root, metadata), metadata
 
 
@@ -80,11 +78,10 @@ validate and score the final submission.
 """)
 
 
-def read_optimization(metadata: TrialMetadata, score_key: str, valid_key: str) -> float | None:
-    """Return the verified score only when the implementation can be restored."""
+def read_optimization(metadata: TrialMetadata) -> float | None:
+    """Rank a collected workspace only when the verifier reports valid=1."""
     rewards = metadata.get("rewards") or {}
-    if not metadata.get("workspace_valid") or rewards.get(valid_key) != 1:
+    if not metadata.get("workspace_valid") or rewards.get("valid") != 1:
         return None
     # Harbor result parsing has already discarded nonfinite metrics.
-    score = rewards.get(score_key)
-    return float(score) if score is not None else None
+    return rewards.get("reward")

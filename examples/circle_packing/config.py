@@ -47,7 +47,5 @@ def get_adrevo_config() -> AdrevoConfig:
         distiller_yaml=longer,
         strategy_generator_yaml=longer,
         coordination="peer",
-        score_key="combined_score",
-        valid_key="valid",
         max_races=10,
     )

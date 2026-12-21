@@ -27,7 +27,7 @@ def portfolio(archive: Archive, tier: Tier, evidence: bytes | None) -> list[tupl
         raise ValueError("Portfolio generation requires a generator and worker slots")
     trial = run_portfolio.remote(
         archive.incumbent, evidence,
-        settings=harbor.load_template(template),
+        agent=harbor.load_agent(template),
         metadata=archive.create_metadata("portfolio", template, tier),
         timeout_sec=archive.config.coordination_seconds,
         workers=slots,
@@ -47,7 +47,7 @@ def worker_specs(tier: Tier) -> list[dict]:
     """
     slots = []
     for i, path in enumerate(tier.workers()):
-        agent = harbor.load_template(path)["agents"][0]
+        agent = harbor.load_agent(path)
         slots.append({
             "worker_id": i, "job_config": path.name,
             "harness": agent.get("name") or agent.get("import_path"),
@@ -59,7 +59,7 @@ def worker_specs(tier: Tier) -> list[dict]:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_portfolio(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
     workers: list[dict],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one portfolio, then package it before cleanup."""
@@ -69,7 +69,7 @@ def run_portfolio(
             timeout_sec=timeout_sec,
             workers=workers,
         )
-        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
+        harbor.write_auxiliary_job(root, agent)
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
@@ -80,13 +80,13 @@ def build_portfolio(
 ) -> None:
     """Collect a JSON array in /app/output/strategies.json.
 
-    environment/app/input/
+    environment/input/
         objective.md
         app/
         recent-race/         optional
         workers.json         ordered public descriptions of the optimizer slots
     """
-    inputs = harbor.prepare_auxiliary_app(root, snapshot)
+    inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
     if evidence is not None:
         tarball.extract_tree(evidence, inputs / "recent-race")
     (inputs / "workers.json").write_text(json.dumps(workers, indent=2) + "\n")
@@ -100,7 +100,8 @@ each worker a starting hypothesis and room to experiment.
 
 Return a JSON array of exactly {count} nonempty strings in worker order.
 Omit Markdown fences and any additional prose."""
-    harbor.write_task_config(root, snapshot, timeout_sec)
+    harbor.write_auxiliary_dockerfile(root)
+    harbor.write_task_config(root, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

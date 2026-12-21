@@ -1,11 +1,9 @@
 """Build and run Harbor jobs, then retrieve worker results without persisting them."""
 
-import json
 import math
 import os
 import signal
 import subprocess
-import tomllib
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -14,23 +12,81 @@ from time import monotonic, sleep
 
 import ray
 import yaml
+from harbor.constants import MAIN_SERVICE_NAME
+from harbor.models.job.config import JobConfig
+from harbor.models.task import artifacts as harbor_artifacts
+from harbor.models.task.config import TaskConfig
 from harbor.models.trial.result import TrialResult
 
 from adrevo import tarball
 from adrevo.records import TrialMetadata
 
 
-def prepare_auxiliary_app(root: Path, snapshot: bytes) -> Path:
-    """Reuse the benchmark Dockerfile and return the input directory for the builder.
+def validate_base_task(root: Path) -> None:
+    """Check the benchmark layout, task schema and /app artifact mapping."""
+    if not (root / "environment/app").is_dir():
+        raise ValueError("Place the initial workspace in environment/app/")
+    for name in ("instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"):
+        if not (root / name).is_file():
+            raise ValueError(f"Missing base task file {root / name}")
 
-    The Dockerfile copies environment/app/ to /app. Planners and distillers
-    see the implementation under /app/input/app/ and write to /app/output/.
+    # Every optimizer and nop snapshot relies on the same collected workspace.
+    path = root / "task.toml"
+    config = TaskConfig.model_validate_toml(path.read_text())
+    for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
+        if harbor_artifacts.effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
+            continue
+        if artifact.source.rstrip("/") == "/app":
+            if artifact.destination not in (None, "app"):
+                raise ValueError(f"{path} must collect /app at artifacts/app")
+            return
+    raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
+
+
+def validate_job(path: Path) -> None:
+    """Ask Harbor to parse the template and require a fresh trial with verification."""
+    job = JobConfig.model_validate(load_template(path))
+    if job.verifier.disable or job.install_only or job.source_jobs:
+        raise ValueError(f"{path} must run an agent and verifier in a new trial")
+
+
+def write_auxiliary_dockerfile(root: Path) -> None:
+    """Write the same Dockerfile for every planning and distillation trial.
+
+    Keep the input COPY last so changes to the objective, workspace or history
+    invalidate only that layer. Trials on the same Docker builder can then
+    reuse the cached Python and Pi installations without a separate image tag.
+
+    The unpinned npm install fetches the latest Pi when that layer is built.
+    A new Pi release alone does not invalidate the cache. write_auxiliary_job
+    sets skip_install for Pi so Harbor uses the cached installation.
     """
-    env = root / "environment"
-    inputs = env / "app" / "input"
+    (root / "environment" / "Dockerfile").write_text("""\
+FROM node:24-trixie
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+RUN useradd --create-home --shell /bin/bash agent
+# Keep Pi on the system PATH so root never needs the agent's bin directory.
+RUN npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+
+WORKDIR /app
+RUN mkdir -p /app/output && chown agent:agent /app /app/output
+
+USER agent
+RUN uv python install 3.13
+# Harbor's Pi adapter sources this file even when Node is already on PATH.
+RUN mkdir -p ~/.nvm && touch ~/.nvm/nvm.sh && pi --version
+
+# Only the final layer depends on the objective, workspace and history.
+USER root
+COPY --chown=agent:agent input/ /app/input/
+""")
+
+
+def prepare_auxiliary_inputs(root: Path, snapshot: bytes) -> Path:
+    """Stage the objective and workspace under /app/input for task-specific additions."""
+    inputs = root / "environment" / "input"
     inputs.mkdir(parents=True)
-    (env / "app" / "output").mkdir()
-    (env / "Dockerfile").write_text(tarball.read_text(snapshot, "environment/Dockerfile"))
     (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
     tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
     return inputs
@@ -46,16 +102,18 @@ implement the optimization or run the evaluator. Write your answer to
 """)
 
 
-def write_task_config(root: Path, snapshot: bytes, timeout_sec: float) -> None:
-    """Keep the benchmark's execution users but give each phase its own timeout."""
-    base = tomllib.loads(tarball.read_text(snapshot, "task.toml"))
-    lines = ['schema_version = "1.4"']
-    for phase, seconds in (("agent", timeout_sec), ("verifier", 30.0)):
-        lines.extend([f"[{phase}]", f"timeout_sec = {float(seconds)}"])
-        user = base.get(phase, {}).get("user")
-        if user is not None:
-            lines.append(f"user = {json.dumps(user, ensure_ascii=False)}")
-    (root / "task.toml").write_text("\n".join(lines) + "\n")
+def write_task_config(root: Path, timeout_sec: float) -> None:
+    """Use the auxiliary image's accounts regardless of the benchmark's users."""
+    (root / "task.toml").write_text(f"""schema_version = "1.4"
+
+[agent]
+user = "agent"
+timeout_sec = {float(timeout_sec)}
+
+[verifier]
+user = "root"
+timeout_sec = 30.0
+""")
 
 
 def write_file_verifier(root: Path, *, output: str) -> None:
@@ -104,12 +162,7 @@ def read_verified_file(data: bytes, metadata: TrialMetadata, output: str) -> str
 
 
 def load_template(path: Path) -> dict:
-    """Read fresh settings for one worker from a reusable Harbor v2 template.
-
-    Runners customize the returned mapping in place. Reloading it isolates
-    changes such as the shorter timeout used for a proposal when the same
-    template also drives optimization.
-    """
+    """Read a Harbor v2 job with exactly one agent from the project."""
     job = yaml.safe_load(path.read_text())
     if not isinstance(job, dict) or job.get("schema_version") != 2:
         raise ValueError(f"{path} must be a Harbor v2 job")
@@ -121,26 +174,53 @@ def load_template(path: Path) -> dict:
     return job
 
 
-def write_job(
-    root: Path, settings: dict, *, timeout_sec: float | None = None,
-    artifacts: list[str] | None = None,
-) -> None:
-    """Bind a Harbor job template to the worker's temporary task and output.
+def load_agent(path: Path) -> dict:
+    """Select the project's single agent without sending the entire job to Ray."""
+    return load_template(path)["agents"][0]
 
-    settings is the parsed job YAML. agents[0] selects the agent and model,
-    artifacts lists outputs to collect, and verifier holds job overrides.
-    We set tasks and jobs_dir here once the worker knows its local paths.
+
+def write_optimization_job(root: Path, settings: dict) -> None:
+    """Keep the benchmark job's environment, verifier, artifacts and agent settings."""
+    _write_trial_job(root, settings.copy())
+
+
+def write_auxiliary_job(root: Path, agent: dict) -> None:
+    """Build a fresh planning or distillation job from the selected agent.
+
+    The generated task.toml sets the agent and verifier timeouts. Copy only
+    harness and inference settings so benchmark limits, mounts, trajectories
+    and artifact rules cannot override the auxiliary task's execution.
     """
-    if timeout_sec is not None:
-        # A reused benchmark template may override the task's agent budget
-        # or verifier. Let the generated task control both.
-        settings["agents"][0]["override_timeout_sec"] = float(timeout_sec)
-        settings["agents"][0].pop("max_timeout_sec", None)
-        settings["agent_timeout_multiplier"] = 1.0
-        settings["verifier"] = {}
-        settings["verifier_timeout_multiplier"] = 1.0
-    if artifacts is not None:
-        settings["artifacts"] = artifacts
+    fields = (
+        "name", "import_path", "model_name", "base_url", "model_api_format",
+        "model_api_key_name", "skip_model_parsing", "env",
+    )
+    harness = {key: agent[key] for key in fields if key in agent}
+    kwargs = agent.get("kwargs", {}).copy()
+    # Only Pi is preinstalled in the auxiliary Dockerfile. Other harnesses
+    # may need installation even if the benchmark image already provides them.
+    kwargs.pop("skip_install", None)
+    if harness.get("name") == "pi":
+        kwargs["skip_install"] = True
+    if kwargs:
+        harness["kwargs"] = kwargs
+
+    _write_trial_job(root, {
+        "schema_version": 2,
+        "agents": [harness],
+        "environment": {"type": "docker"},
+        "verifier": {"disable": False},
+        "artifacts": ["/app/output"],
+    })
+
+
+def write_verification_job(root: Path) -> None:
+    """Run a layout check without using any project agent or model settings."""
+    _write_trial_job(root, {"schema_version": 2, "agents": [{"name": "nop"}]})
+
+
+def _write_trial_job(root: Path, settings: dict) -> None:
+    """Bind one Harbor invocation to its private task and results directory."""
     settings.update(
         tasks=[{"path": str(root)}], datasets=[], job_name="trial",
         jobs_dir=str(root / "jobs"), n_samples=1, retry={"max_retries": 0},
@@ -285,7 +365,7 @@ def execute(root: Path, metadata: TrialMetadata) -> None:
         score: Always None on return. Only run_optimization fills it later.
 
     For example, a verified circle packing trial might have rewards
-    {"valid": 1, "combined_score": 2.51}. With a collected workspace,
+    {"valid": 1, "reward": 2.51}. With a collected workspace,
     run_optimization then sets score to 2.51. A verified trial with valid=0
     keeps score=None. Planning and distillation check rewards["reward"]
     and read their output files separately. They never set a score.

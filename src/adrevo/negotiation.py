@@ -31,7 +31,7 @@ def negotiate(
         for slot, template in enumerate(tier.workers()):
             trial = run_negotiation.remote(
                 archive.incumbent, evidence,
-                settings=harbor.load_template(template),
+                agent=harbor.load_agent(template),
                 metadata=archive.create_metadata("negotiate", template, tier, slot, round_no),
                 timeout_sec=archive.config.coordination_seconds,
                 worker_id=slot, proposals=proposals,
@@ -50,7 +50,7 @@ def negotiate(
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_negotiation(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
     worker_id: int, proposals: list[str],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one negotiation, then package it before cleanup."""
@@ -60,7 +60,7 @@ def run_negotiation(
             timeout_sec=timeout_sec,
             worker_id=worker_id, proposals=proposals,
         )
-        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
+        harbor.write_auxiliary_job(root, agent)
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
@@ -71,13 +71,13 @@ def build_negotiation(
 ) -> None:
     """Collect a revised strategy in /app/output/strategy.md.
 
-    environment/app/input/
+    environment/input/
         objective.md
         app/
         recent-race/         optional
         proposals.json       previous round keyed by zero-based worker ID
     """
-    inputs = harbor.prepare_auxiliary_app(root, snapshot)
+    inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
     if evidence is not None:
         tarball.extract_tree(evidence, inputs / "recent-race")
     by_worker = dict(enumerate(proposals))
@@ -90,7 +90,8 @@ and recent-race/ if present for context.
 Revise your own strategy to complement the others. When two proposals overlap,
 the lower ID keeps its direction by default. The higher ID should diversify
 unless replication is especially valuable. Return only your own proposal."""
-    harbor.write_task_config(root, snapshot, timeout_sec)
+    harbor.write_auxiliary_dockerfile(root)
+    harbor.write_task_config(root, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

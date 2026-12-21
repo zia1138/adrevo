@@ -26,7 +26,7 @@ def propose(
         for slot, template in enumerate(tier.workers()):
             trial = run_proposal.remote(
                 archive.incumbent, evidence,
-                settings=harbor.load_template(template),
+                agent=harbor.load_agent(template),
                 metadata=archive.create_metadata("propose", template, tier, slot),
                 timeout_sec=archive.config.coordination_seconds,
             )
@@ -44,7 +44,7 @@ def propose(
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_proposal(
     snapshot: bytes, evidence: bytes | None,
-    *, settings: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one proposal, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-propose-") as root:
@@ -52,7 +52,7 @@ def run_proposal(
             root, snapshot, evidence,
             timeout_sec=timeout_sec,
         )
-        harbor.write_job(root, settings, timeout_sec=timeout_sec, artifacts=["/app/output"])
+        harbor.write_auxiliary_job(root, agent)
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
@@ -63,19 +63,20 @@ def build_proposal(
 ) -> None:
     """Collect one independent hypothesis in /app/output/strategy.md.
 
-    environment/app/input/
+    environment/input/
         objective.md
         app/
         recent-race/         optional evidence from the preceding race
     """
-    inputs = harbor.prepare_auxiliary_app(root, snapshot)
+    inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
     if evidence is not None:
         tarball.extract_tree(evidence, inputs / "recent-race")
 
     prompt = """Read objective.md, the app/ workspace, any AGENTS.md and recent-race/
 if present. Independently propose a promising engineering strategy. Briefly
 explain the hypothesis, likely benefit and first experiment."""
-    harbor.write_task_config(root, snapshot, timeout_sec)
+    harbor.write_auxiliary_dockerfile(root)
+    harbor.write_task_config(root, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 

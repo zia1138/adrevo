@@ -12,14 +12,11 @@ import questionary
 import ray
 import typer
 import yaml
-from harbor.constants import MAIN_SERVICE_NAME
-from harbor.models.job.config import JobConfig
-from harbor.models.task import artifacts as harbor_artifacts
-from harbor.models.task.config import TaskConfig
 
 from adrevo import harbor
 from adrevo.config import AdrevoConfig, Transition
 from adrevo.search import search
+from adrevo.verify import verify as verify_layouts
 
 app = typer.Typer()
 
@@ -51,34 +48,6 @@ def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
     )
 
 
-def validate_base_task(root: Path) -> None:
-    """Check the benchmark once before creating a search archive."""
-    if not (root / "environment/app").is_dir():
-        raise ValueError("Place the initial workspace in environment/app/")
-    for name in ("instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"):
-        if not (root / name).is_file():
-            raise ValueError(f"Missing base task file {root / name}")
-
-    # Every optimizer and nop snapshot relies on the same collected workspace.
-    path = root / "task.toml"
-    config = TaskConfig.model_validate_toml(path.read_text())
-    for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
-        if harbor_artifacts.effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
-            continue
-        if artifact.source.rstrip("/") == "/app":
-            if artifact.destination not in (None, "app"):
-                raise ValueError(f"{path} must collect /app at artifacts/app")
-            return
-    raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
-
-
-def validate_job(path: Path) -> None:
-    """Ask Harbor to parse the template and require a fresh trial with verification."""
-    job = JobConfig.model_validate(harbor.load_template(path))
-    if job.verifier.disable or job.install_only or job.source_jobs:
-        raise ValueError(f"{path} must run an agent and verifier in a new trial")
-
-
 def validate_search(config: AdrevoConfig) -> None:
     """Catch configuration mistakes before dispatching paid Harbor trials."""
     if not math.isfinite(config.distillation_seconds) or config.distillation_seconds <= 0:
@@ -93,9 +62,7 @@ def validate_search(config: AdrevoConfig) -> None:
             raise ValueError(f"{name} must be a nonnegative integer")
     if not math.isfinite(config.coordination_seconds) or config.coordination_seconds <= 0:
         raise ValueError("Coordination timeout must be finite and positive")
-    if not config.score_key or not config.valid_key or config.score_key == config.valid_key:
-        raise ValueError("Choose distinct score_key and valid_key rewards")
-    validate_base_task(config.base_task)
+    harbor.validate_base_task(config.base_task)
     for folder in ("environment", "tests", "solution"):
         if config.archive.is_relative_to(config.base_task / folder):
             raise ValueError(f"The archive must be outside the task's {folder} directory")
@@ -132,7 +99,7 @@ def validate_search(config: AdrevoConfig) -> None:
         templates.update(a.job_yaml for a in tier.assignments)
 
     for path in templates:
-        validate_job(path)
+        harbor.validate_job(path)
 
 
 def _load_project_config(
@@ -196,6 +163,22 @@ def _ray_session(address: str | None, debug: bool):
 
 
 @app.command()
+def verify(
+    task_dir: Path = typer.Argument(..., exists=True, file_okay=False, resolve_path=True),
+    config: Path | None = typer.Option(None, help="Python config relative to the task."),
+    non_interactive: bool = typer.Option(False, help="Disable config selection prompts."),
+) -> None:
+    """Check all five task layouts locally with Docker and Harbor's nop agent."""
+    settings = _load_project_config(task_dir, config, non_interactive)
+    try:
+        harbor.validate_base_task(settings.base_task)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"Cannot verify task. {exc}") from exc
+    if not verify_layouts(settings):
+        raise typer.Exit(code=1)
+
+
+@app.command()
 def run(
     task_dir: Path = typer.Argument(..., exists=True, file_okay=False, resolve_path=True),
     config: Path | None = typer.Option(None, help="Python config relative to the task."),
@@ -245,6 +228,6 @@ def run(
         typer.echo(f"Archive: {settings.archive}")
         result = search(settings, verbose=verbose)
         if result.best:
-            typer.echo(f"Best {settings.score_key}: {result.best_score} at {result.root / 'best.tar.gz'}")
+            typer.echo(f"Best reward: {result.best_score} at {result.root / 'best.tar.gz'}")
         else:
             typer.echo("No valid candidate.")
