@@ -26,6 +26,8 @@ def run_optimization(
     stop,
 ) -> tuple[bytes, TrialMetadata]:
     """Only a verified implementation with a collected workspace can seed a race."""
+    # Retain the assigned text even if the worker stops before writing a notebook.
+    metadata["strategy"] = strategy
     with harbor.temp_dir(prefix="adrevo-optimize-") as root:
         # Every worker sees the same code and guidance but its own strategy.
         build_optimization(
@@ -75,6 +77,11 @@ Run the local evaluator repeatedly, profile, experiment and change direction
 when useful. The strategy is a starting hypothesis. Keep the evaluation criteria
 fixed and submit your best locally valid implementation. Harbor will independently
 validate and score the final submission.
+
+Maintain /app/AGENTS.md as you work. Create it if missing. Record experiments,
+observed results, constraints, failed approaches and promising next steps.
+Explain when a finding applies and distinguish measurements from hypotheses.
+Keep useful inherited guidance concise so the next worker can act on it.
 """)
 
 

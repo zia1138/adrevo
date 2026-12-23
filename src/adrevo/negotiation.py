@@ -1,6 +1,6 @@
 """Revise each strategy against a frozen snapshot of all peers.
 
-Inputs under /app/input are objective.md, app/, optional recent-race/ and
+Inputs under /app/input are objective.md, app/ and
 proposals.json keyed by worker ID. The prompt identifies the current worker.
 Harbor checks /app/output/strategy.md. The driver rejects blank revisions
 before routing them to the next round or the optimizer in the same slot.
@@ -20,7 +20,7 @@ OUTPUT = "strategy.md"
 
 
 def negotiate(
-    archive: Archive, tier: Tier, evidence: bytes | None,
+    archive: Archive, tier: Tier,
     round_no: int, proposals: list[str],
 ) -> list[tuple[str, str]]:
     """Return (strategy, trial ID) pairs in worker order."""
@@ -30,7 +30,7 @@ def negotiate(
     try:
         for slot, template in enumerate(tier.workers()):
             trial = run_negotiation.remote(
-                archive.incumbent, evidence,
+                archive.incumbent,
                 agent=harbor.load_agent(template),
                 metadata=archive.create_metadata("negotiate", template, tier, slot, round_no),
                 timeout_sec=archive.config.coordination_seconds,
@@ -49,14 +49,14 @@ def negotiate(
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_negotiation(
-    snapshot: bytes, evidence: bytes | None,
+    snapshot: bytes,
     *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
     worker_id: int, proposals: list[str],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one negotiation, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-negotiate-") as root:
         build_negotiation(
-            root, snapshot, evidence,
+            root, snapshot,
             timeout_sec=timeout_sec,
             worker_id=worker_id, proposals=proposals,
         )
@@ -66,7 +66,7 @@ def run_negotiation(
 
 
 def build_negotiation(
-    root: Path, snapshot: bytes, evidence: bytes | None,
+    root: Path, snapshot: bytes,
     *, timeout_sec: float, worker_id: int, proposals: list[str],
 ) -> None:
     """Collect a revised strategy in /app/output/strategy.md.
@@ -74,18 +74,16 @@ def build_negotiation(
     environment/input/
         objective.md
         app/
-        recent-race/         optional
         proposals.json       previous round keyed by zero-based worker ID
     """
     inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
-    if evidence is not None:
-        tarball.extract_tree(evidence, inputs / "recent-race")
     by_worker = dict(enumerate(proposals))
     (inputs / "proposals.json").write_text(json.dumps(by_worker, indent=2) + "\n")
 
     prompt = f"""You are worker {worker_id}. Read proposals.json for
-the previous round of proposals from all workers. Read objective.md, app/
-and recent-race/ if present for context.
+the previous round of proposals from all workers. Read objective.md and the
+current app/ workspace. Use app/AGENTS.md if present to identify past failures
+and avoid repeating them without a new reason.
 
 Revise your own strategy to complement the others. When two proposals overlap,
 the lower ID keeps its direction by default. The higher ID should diversify

@@ -13,6 +13,9 @@ import ray
 import typer
 import yaml
 
+import docker
+from docker.errors import DockerException
+
 from adrevo import harbor
 from adrevo.config import AdrevoConfig, Transition
 from adrevo.search import search
@@ -25,6 +28,16 @@ app = typer.Typer()
 def main() -> None:
     """Evolve Harbor tasks with Ray."""
 
+def docker_is_available() -> bool:
+    client = None
+    try:
+        client = docker.from_env(timeout=5)
+        return client.ping()
+    except DockerException:
+        return False
+    finally:
+        if client is not None:
+            client.close()
 
 def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
     """Resolve task, archive and job paths relative to the supplied project root."""
@@ -86,16 +99,17 @@ def validate_search(config: AdrevoConfig) -> None:
         for action in (tier.on_progress, *tier.on_stagnation):
             if not isinstance(action, Transition) or action.tier not in names:
                 raise ValueError(f"Invalid transition from {tier.name}: {action!r}")
-            if type(action.distill) is not bool or type(action.restart) is not bool:
-                raise ValueError(f"{tier.name} needs boolean distill and restart flags")
+            if action.distill not in ("none", "race", "history"):
+                raise ValueError(f"{tier.name} requires distill to be 'none', 'race' or 'history'")
+            if type(action.restart) is not bool:
+                raise ValueError(f"{tier.name} needs a boolean restart flag")
         if tier.stop_policy not in ("first_win", "grace", "finish"):
             raise ValueError(f"Unknown stop policy for {tier.name}")
         limits = (tier.race_seconds, tier.grace_seconds)
         if any(not math.isfinite(v) or v < 0 for v in limits) or not tier.race_seconds:
             raise ValueError(f"Invalid deadline or grace period for {tier.name}")
-        counts = [tier.failed_races, *(a.copies for a in tier.assignments)]
-        if any(type(n) is not int or n < 1 for n in counts):
-            raise ValueError(f"{tier.name} needs positive integer failure and copy counts")
+        if any(type(a.copies) is not int or a.copies < 1 for a in tier.assignments):
+            raise ValueError(f"{tier.name} needs positive integer copy counts")
         templates.update(a.job_yaml for a in tier.assignments)
 
     for path in templates:
@@ -169,6 +183,9 @@ def verify(
     non_interactive: bool = typer.Option(False, help="Disable config selection prompts."),
 ) -> None:
     """Check all five task layouts locally with Docker and Harbor's nop agent."""
+    if not docker_is_available():
+        typer.echo("Error: Could not connect to the Docker daemon.", err=True)
+        raise typer.Exit(code=1)
     settings = _load_project_config(task_dir, config, non_interactive)
     try:
         harbor.validate_base_task(settings.base_task)
@@ -201,6 +218,9 @@ def run(
     ),
 ) -> None:
     """Maximize a Harbor reward through tiered races and AGENTS.md distillation."""
+    if not docker_is_available():
+        typer.echo("Error: Could not connect to the Docker daemon.", err=True)
+        raise typer.Exit(code=1)        
     settings = _load_project_config(task_dir, config, non_interactive)
     if races is not None:
         settings.max_races = races

@@ -24,6 +24,7 @@ class TrialMetadata(TypedDict):
     parent_id: NotRequired[str | None]  # Incumbent's Adrevo trial ID, or None on a fresh start.
     parent_score: NotRequired[float | None]  # Score to beat, or None without a scored parent.
     strategy_id: NotRequired[str]  # Optimizer only. ID of the trial that supplied its strategy.
+    strategy: NotRequired[str]  # Assigned hypothesis, even if the optimizer changed course.
     races: NotRequired[list[int]]  # Distiller only. Race numbers included in its history.
 
     # Populated during execution. Early failures can leave fields absent.
@@ -58,12 +59,12 @@ class RaceSummary(TypedDict):
     grace_seconds: float  # Maximum wait after progress, capped by the original deadline.
 
     # Search adds the decision after ranking, before any paid distillation.
-    # Misses through this race, before a transition resets them.
+    # Consecutive misses in this tier, including repeats of the final action.
     consecutive_failures: NotRequired[int]
-    # Reason for the transition. Absent on a miss below the stagnation threshold.
+    # Every completed race takes either the progress action or a stagnation step.
     trigger: NotRequired[Literal["progress", "stagnation"]]
     stagnation_step: NotRequired[int]  # One-based position in the tier's on_stagnation sequence.
-    # Selected tier, distill and restart flags. None means continue without an intervention.
-    transition: NotRequired[dict[str, str | bool] | None]
+    # Destination tier, distillation scope and whether to restore starter code.
+    transition: NotRequired[dict[str, str | bool]]
     # Adrevo ID of the distillation trial that installed AGENTS.md after this race.
     distillation_id: NotRequired[str]

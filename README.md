@@ -35,7 +35,7 @@ Verification requires Docker. When the verifier and agent run as different users
 
 Each linked module contains the task builder, prompt, Ray worker and output reader. Optimization uses the benchmark's own Dockerfile and execution users. For planning and distillation, [harbor.py](src/adrevo/harbor.py) writes the same Dockerfile into each task. It runs the agent as `agent` and the verifier as `root`.
 
-The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/output/` before copying `environment/input/` to `/app/input/`. Docker can reuse the installation layers on the same builder when inputs change. No manual build or image tag is required. Planning inputs include `objective.md`, the current `app/` and optional `recent-race/` evidence.
+The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/output/` before copying `environment/input/` to `/app/input/`. Docker can reuse the installation layers on the same builder when inputs change. No manual build or image tag is required. Planners receive `objective.md` and the incumbent `app/` workspace. They use its optional `AGENTS.md` to learn from prior experiments and avoid repeating unsuccessful strategies.
 
 | Task | Inputs | Required output |
 | --- | --- | --- |
@@ -43,7 +43,7 @@ The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/out
 | [Negotiation](src/adrevo/negotiation.py) | Planning inputs, worker ID and `proposals.json` keyed by worker ID | Revised `/app/output/strategy.md` |
 | [Portfolio](src/adrevo/portfolio.py) | Planning inputs and ordered `workers.json` | `/app/output/strategies.json` containing one nonblank string per slot in order |
 | [Optimization](src/adrevo/optimization.py) | Original benchmark, current workspace, strategy and optional starting score | Nonempty `/app`, passing validity metric and finite score |
-| [Distillation](src/adrevo/distillation.py) | `objective.md`, starter `app/` with the active `AGENTS.md` if present and `history/` covering all races | Nonblank `/app/output/AGENTS.md` |
+| [Distillation](src/adrevo/distillation.py) | `objective.md`, incumbent `app/` and annotated optimizer notebooks from the selected races | Nonblank `/app/output/AGENTS.md` |
 
 For planning and distillation, Harbor checks that the answer file exists and has content. The driver validates the archived answer before using it. Optimization uses the benchmark’s own verifier.
 
@@ -94,21 +94,20 @@ Set `start_tier` to a unique tier name. Each tier defines its own workers, race 
 Tier(
     name="explore",
     assignments=(Assignment(cheap, 3),),
-    failed_races=2,
     on_progress=Transition("explore"),
     on_stagnation=(
-        Transition("explore", distill=True),
-        Transition("develop"),
+        Transition("explore", distill="race"),
+        Transition("develop", distill="race"),
     ),
 )
 ```
 
-Here, two consecutive misses trigger distillation while keeping the code. Two more misses send the same implementation and guidance to `develop`. Ties, lower scores and races with no valid submission count as misses. Every transition clears the failure count.
+Here the first miss distills the latest race and stays in `explore`. A second consecutive miss distills that race and moves to `develop`. Ties, lower scores and races without a valid submission all count as misses.
 
-- **Progress** means a strictly better incumbent or the first valid result after a fresh start. It triggers `on_progress` and resets the stagnation sequence, even if the global best is higher.
-- **Stagnation** selects the next action in `on_stagnation`. A self-transition advances the sequence and repeats the final action once exhausted. Changing tiers starts the destination's sequence at the beginning.
-- **Distillation** writes `environment/app/AGENTS.md` into a new copy of the active task snapshot. Later winners can edit or delete it like any other file. The scored trial and `best.tar.gz` stay unchanged.
-- **Restart** clears the incumbent score and recent race context. The driver restores the starter code and carries over only `AGENTS.md` from the active snapshot. Edits and deletions survive a restart, even if the starter task originally included the file. For example, `Transition("explore", distill=True, restart=True)` does both.
+- **Progress** means a strictly better incumbent or the first valid result after a fresh start. The driver promotes the winner unchanged, resets the stagnation count and takes `on_progress`. A tier can return to cheaper workers when progress resumes.
+- **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress or a tier change resets the count. To wait one race before intervening, put a transition to the same tier with no other actions first.
+- **Distillation** follows selection. Set `distill="race"` for the latest race or `distill="history"` for all completed races across tiers and restarts. The default `"none"` skips distillation. It can run on either progress or stagnation.
+- **Restart** restores the starter implementation and clears its score. It retains the current knowledge, including any deletion of the original notebook. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
 
 The driver records the failure count and selected transition in `search.json`. The final race still executes any configured transition, including a paid distillation. `max_races` caps optimization races only.
 
@@ -148,9 +147,22 @@ From that directory, `harbor run -c job.yaml` replays the task under a fresh job
 
 ## Automatic distillation
 
-Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. The [distiller](src/adrevo/distillation.py) reads the original objective, starter code, the active `AGENTS.md` if present and selected evidence from completed races. It must produce a nonempty `/app/output/AGENTS.md` before the search advances.
+Optimization agents maintain `/app/AGENTS.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. A missing notebook has no effect on scoring. Promotion carries the winner's workspace forward exactly as collected.
 
-Each distillation trial includes the new guidance under `jobs/trial/*/artifacts/app/output/AGENTS.md`.
+Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. Both scopes use the same [distiller](src/adrevo/distillation.py). It receives the objective, the current implementation and a temporary copy of each selected optimizer's knowledge.
+
+```text
+/app/input/
+├── objective.md
+├── app/                         current incumbent
+└── history/
+    ├── 000042-optimize/AGENTS.md
+    └── 000043-optimize/AGENTS.md
+```
+
+Only these history copies receive an outcome summary from Adrevo. It includes the assigned strategy, starting score, trial status and any verified result. If the worker supplied no notebook, the summary stands alone. Interrupted trials without a verified result provide no verdict on the strategy. The driver always ranks implementations using verifier metadata.
+
+The distiller reconciles findings, removes obsolete advice and writes concise guidance for continuing or restarting. Harbor collects `/app/output/`. Only designated knowledge files (currently a required nonblank `AGENTS.md`) replace their counterparts in the incumbent. Its implementation and score stay in place. The archived trials and `best.tar.gz` remain unchanged.
 
 ## Read the implementation
 
@@ -169,7 +181,7 @@ Each Ray worker returns two references, one for the trial tarball and one for it
 
 All five tasks use `archive.save_trials(harbor.collect_trials(trials))`. Harbor retrieves the results in submission order. The archive writes each tarball unchanged, registers its metadata in `trial_history` and appends the batch to `trials.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/tarball.py) once per change. Planners and optimizers receive the same snapshot, including any `AGENTS.md` in the workspace. The [coordinator](src/adrevo/coordination.py) builds `recent-race/` from the last race since restart. The [distiller](src/adrevo/distillation.py) builds `history/` from all completed races. Each folder contains `outcomes.json` and one subdirectory per trial with its instructions, metadata, and any available trajectory, verifier output and artifacts. Budget memory for active tarballs, concurrent results and the growing evidence bundle. Passing bytes directly can duplicate large inputs across submissions.
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/tarball.py) once per change. Planners and optimizers receive the same snapshot, including any `AGENTS.md` in the workspace. Only the distiller receives a history tarball. It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the trial archives.
 
 With Ray initialized, call the Python entry point using your project configuration.
 

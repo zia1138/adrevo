@@ -18,7 +18,9 @@ class Transition:
     """Choose the next worker group and independently update guidance or code."""
 
     tier: str  # Next tier by name. Use the current name to stay in this tier.
-    distill: bool = False  # Update AGENTS.md from all races before any restart.
+    # Consolidate optimization notebooks from the latest race or all completed
+    # races, including earlier tiers and runs before a restart. "none" skips it.
+    distill: Literal["none", "race", "history"] = "none"
     # Restore the starter code and clear its score, keeping the latest AGENTS.md.
     restart: bool = False
 
@@ -33,8 +35,8 @@ class Tier:
     # Take this transition on the first valid score or a strict improvement
     # over the current implementation, even if the global best is higher.
     on_progress: Transition
-    # Each streak of failed_races advances one step, repeating the last step
-    # once exhausted. Progress or a tier change resets the sequence.
+    # Each tie, regression or race without a valid result advances one step.
+    # Repeat the final step until progress or a tier change resets the sequence.
     on_stagnation: tuple[Transition, ...]
 
     race_seconds: float = 3600  # Optimization time budget after coordination.
@@ -42,9 +44,6 @@ class Tier:
     # On the first improvement, request a stop immediately (first_win), allow
     # up to grace_seconds (grace), or keep the original deadline (finish).
     stop_policy: Literal["first_win", "grace", "finish"] = "grace"
-    # Consecutive races without improvement needed to trigger stagnation.
-    # Ties, lower scores and races with no valid result all count.
-    failed_races: int = 2
 
     def workers(self) -> list[Path]:
         """Keep slot order stable from proposals through archived results."""

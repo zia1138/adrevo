@@ -22,7 +22,7 @@ def get_adrevo_config() -> AdrevoConfig:
                 on_stagnation=(Transition("simple"),),
             ),
         ),
-        # Both transitions keep the current code and skip distillation.
+        # Stay in this tier and skip paid distillation on both progress and stalls.
         distiller_yaml=job,
         coordination="independent",
         max_races=1,

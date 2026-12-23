@@ -26,8 +26,8 @@ def get_adrevo_config() -> AdrevoConfig:
                 on_progress=Transition("explore"),
                 # Try fresh guidance on the same code before changing workers.
                 on_stagnation=(
-                    Transition("explore", distill=True),
-                    Transition("develop"),
+                    Transition("explore", distill="race"),
+                    Transition("develop", distill="race"),
                 ),
             ),
             Tier(
@@ -35,13 +35,21 @@ def get_adrevo_config() -> AdrevoConfig:
                 assignments=(Assignment(cheap, 1), Assignment(longer, 2)),
                 # Let cheaper workers exploit a new improvement.
                 on_progress=Transition("explore"),
-                on_stagnation=(Transition("frontier"),),
+                on_stagnation=(
+                    Transition("develop", distill="race"),
+                    Transition("frontier", distill="race"),
+                ),
             ),
             Tier(
                 name="frontier",
                 assignments=(Assignment(codex, 1), Assignment(claude, 1)),
-                on_progress=Transition("frontier"),
-                on_stagnation=(Transition("explore", distill=True, restart=True),),
+                on_progress=Transition("develop"),
+                # Try broader knowledge on the current code before starting over.
+                on_stagnation=(
+                    Transition("frontier", distill="race"),
+                    Transition("frontier", distill="history"),
+                    Transition("explore", distill="history", restart=True),
+                ),
             ),
         ),
         distiller_yaml=longer,

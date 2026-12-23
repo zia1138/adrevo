@@ -17,6 +17,7 @@ import json
 from collections.abc import Iterable
 from itertools import count
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from adrevo import tarball
 from adrevo.config import AdrevoConfig, Tier
@@ -58,7 +59,6 @@ class Archive:
         self.sequence = count(1)  # Next trial number in submission order.
         self.trial_history: dict[str, TrialMetadata] = {}  # Adrevo trial ID to trial metadata.
         self.race_history: list[RaceSummary] = []  # Completed race summaries across all tiers.
-        self.recent_race: RaceSummary | None = None  # Last race since restart, even across tier changes.
 
         # Each worker receives one ready-to-use benchmark snapshot.
         self.initial = self.save_initial(config.base_task)  # Immutable starter task.
@@ -79,36 +79,38 @@ class Archive:
         """Highest verified score in the run, or None before the first valid trial."""
         return self.trial_history[self.best_id]["score"] if self.best_id else None
 
-    def initial_with_current_agents_md(self) -> bytes:
-        """Combine the original code with the incumbent's AGENTS.md.
-
-        If the incumbent deleted AGENTS.md, preserve that deletion too.
-        """
-        if self.incumbent is self.initial:
-            return self.initial
-        agents_md = tarball.read_file(self.incumbent, "environment/app/AGENTS.md")
-        return tarball.with_agents_md(self.initial, agents_md)
-
     def reset_implementation(self) -> None:
-        """Discard implementation changes while retaining AGENTS.md and the global best."""
-        self.incumbent = self.initial_with_current_agents_md()
-        # The restarted implementation has no verified score or recent race.
+        """Restore starter code with the latest knowledge, leaving the best untouched."""
+        with TemporaryDirectory() as directory:
+            knowledge = Path(directory)
+            tarball.extract_knowledge(self.incumbent, Path("environment/app"), knowledge)
+            self.incumbent = tarball.with_knowledge(self.initial, knowledge)
+        # No optimization trial has scored this fresh starting point yet.
         self.incumbent_id = None
-        self.recent_race = None
 
     def record_race(self, result: RaceSummary) -> None:
-        """Keep the same summary for recent planning and full search history."""
+        """Include this decision in history before any distillation or restart."""
         self.race_history.append(result)
-        self.recent_race = result
 
-    def update_agents_md(self, text: str, *, trial_id: str) -> None:
-        """Install guidance and link its trial to the race that requested it."""
-        self.incumbent = tarball.with_agents_md(self.incumbent, text.encode())
-        if self.recent_race is not None:
-            self.recent_race["distillation_id"] = trial_id
+    def replace_knowledge(self, trial_id: str) -> None:
+        """Install a distiller's output without changing the scored parent or best."""
+        record = self.trial_history[trial_id]
+        if record["kind"] != "distill" or (record.get("rewards") or {}).get("reward") != 1:
+            raise ValueError(f"Unverified distillation: {trial_id}")
+
+        # Validate the required index before replacing any knowledge. Only
+        # designated paths can cross from the output directory into the task.
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            tarball.extract_artifact(self.load_trial(trial_id), "/app/output", output)
+            index = output / "AGENTS.md"
+            if not index.is_file() or not index.read_text().strip():
+                raise ValueError(f"Missing or blank AGENTS.md in {trial_id}")
+            self.incumbent = tarball.with_knowledge(self.incumbent, output)
+        self.race_history[-1]["distillation_id"] = trial_id
 
     def promote(self, trial_id: str) -> None:
-        """Adopt the winning implementation and publish it if it beats the global best."""
+        """Adopt the entire winning workspace as collected, including its unedited notebook."""
         winner = self.trial_history[trial_id]
         score = winner["score"]
         if score is None:
@@ -139,8 +141,8 @@ class Archive:
         the tier name, and the incumbent's parent_id and parent_score. Both
         parent fields are None on a fresh start.
 
-        The optimizer adds strategy_id to link its proposal or portfolio.
-        Distillation spans multiple races and adds their numbers as races.
+        The optimizer records its strategy and the trial that supplied it (strategy_id).
+        Distillation records the selected race numbers in races.
         The worker adds the Harbor result fields before packaging.
         """
         record: TrialMetadata = {

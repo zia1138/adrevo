@@ -19,20 +19,22 @@ def build_check(root: Path, kind: TrialKind, snapshot: bytes, config: AdrevoConf
     """Exercise the production builder with a small, deterministic example."""
     seconds = config.coordination_seconds
     if kind == "propose":
-        build_proposal(root, snapshot, None, timeout_sec=seconds)
+        build_proposal(root, snapshot, timeout_sec=seconds)
     elif kind == "negotiate":
         build_negotiation(
-            root, snapshot, None, timeout_sec=seconds,
+            root, snapshot, timeout_sec=seconds,
             worker_id=0, proposals=["Profile the implementation", "Review the algorithm"],
         )
     elif kind == "portfolio":
         build_portfolio(
-            root, snapshot, None, timeout_sec=seconds,
+            root, snapshot, timeout_sec=seconds,
             workers=[{"worker_id": 0, "job_config": "nop.yaml", "harness": "nop", "model": None}],
         )
     elif kind == "distill":
         with TemporaryDirectory() as directory:
-            tarball.write_json(Path(directory) / "outcomes.json", {"races": []})
+            trial = Path(directory) / "000001-optimize"
+            trial.mkdir()
+            (trial / "AGENTS.md").write_text("## Verified outcome\n- Verified score: 1\n")
             history = tarball.pack(Path(directory))
         build_distillation(root, snapshot, history, timeout_sec=config.distillation_seconds)
     elif kind == "optimize":
@@ -55,7 +57,7 @@ def write_layout_verifier(root: Path, kind: TrialKind, base_task: Path) -> None:
     extra = {
         "negotiate": "proposals.json",
         "portfolio": "workers.json",
-        "distill": "history/outcomes.json",
+        "distill": "history/000001-optimize/AGENTS.md",
     }.get(kind)
     if extra:
         inputs.append(extra)

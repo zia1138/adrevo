@@ -1,6 +1,6 @@
 """Assign strategies to all optimizer slots in one Harbor trial.
 
-Inputs under /app/input are objective.md, app/, optional recent-race/ and
+Inputs under /app/input are objective.md, app/ and
 workers.json in assignment order. Harbor checks /app/output/strategies.json.
 The driver requires a JSON array of one nonblank string per slot. All
 strategies share the generator's trial ID.
@@ -19,14 +19,14 @@ from adrevo.records import TrialMetadata
 OUTPUT = "strategies.json"
 
 
-def portfolio(archive: Archive, tier: Tier, evidence: bytes | None) -> list[tuple[str, str]]:
+def portfolio(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
     """Keep the shared generator ID for every strategy in this race."""
     slots = worker_specs(tier)
     template = archive.config.strategy_generator_yaml
     if template is None or not slots:
         raise ValueError("Portfolio generation requires a generator and worker slots")
     trial = run_portfolio.remote(
-        archive.incumbent, evidence,
+        archive.incumbent,
         agent=harbor.load_agent(template),
         metadata=archive.create_metadata("portfolio", template, tier),
         timeout_sec=archive.config.coordination_seconds,
@@ -58,14 +58,14 @@ def worker_specs(tier: Tier) -> list[dict]:
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_portfolio(
-    snapshot: bytes, evidence: bytes | None,
+    snapshot: bytes,
     *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
     workers: list[dict],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one portfolio, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-portfolio-") as root:
         build_portfolio(
-            root, snapshot, evidence,
+            root, snapshot,
             timeout_sec=timeout_sec,
             workers=workers,
         )
@@ -75,7 +75,7 @@ def run_portfolio(
 
 
 def build_portfolio(
-    root: Path, snapshot: bytes, evidence: bytes | None,
+    root: Path, snapshot: bytes,
     *, timeout_sec: float, workers: list[dict],
 ) -> None:
     """Collect a JSON array in /app/output/strategies.json.
@@ -83,16 +83,14 @@ def build_portfolio(
     environment/input/
         objective.md
         app/
-        recent-race/         optional
         workers.json         ordered public descriptions of the optimizer slots
     """
     inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
-    if evidence is not None:
-        tarball.extract_tree(evidence, inputs / "recent-race")
     (inputs / "workers.json").write_text(json.dumps(workers, indent=2) + "\n")
     count = len(workers)
 
-    prompt = f"""Read objective.md, app/, any AGENTS.md and recent-race/ if present.
+    prompt = f"""Read objective.md and the current app/ workspace. Use app/AGENTS.md
+if present to avoid repeating unsuccessful approaches without a new reason.
 Read workers.json for worker capabilities and output order. Propose {count}
 complementary engineering strategies to maximize the team's best verified
 improvement. Favor diversity unless replication looks more promising. Give

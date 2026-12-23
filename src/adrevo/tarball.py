@@ -18,6 +18,9 @@ import yaml
 from adrevo.records import TrialMetadata
 
 
+# Only these workspace entries may travel independently of the implementation.
+# A future skills directory can be added here without changing the search loop.
+KNOWLEDGE_PATHS = ("AGENTS.md",)
 TASK_ENTRIES = ("instruction.md", "task.toml", "environment", "tests", "solution")
 
 
@@ -79,35 +82,18 @@ def read_metadata(data: bytes) -> dict:
     return json.loads(read_text(data, "metadata.json"))
 
 
-def extract_trial_files(
-    archive_path: Path, destination: Path, trial_dir: str | None, *,
-    root_files: tuple[str, ...], trial_files: tuple[str, ...],
-) -> None:
-    """Copy selected files from one trial into a history directory.
+def extract_knowledge(source: Path | bytes, workspace: Path, destination: Path) -> None:
+    """Extract just the knowledge under a workspace prefix in a trial or snapshot.
 
-    root_files are relative to the tarball root. trial_files are relative to
-    jobs/trial/<trial-name>/ and lose that prefix in the destination.
-    A trailing slash selects a whole subtree. Missing outputs are normal
-    for interrupted trials, which may have no trial directory at all.
+    Read archived trials from disk so historical distillation need not load
+    entire trial bundles into memory. A missing notebook leaves an empty folder.
     """
-    prefix = f"{trial_dir}/" if trial_dir else None
-    with tarfile.open(archive_path) as tar:
-        for member in tar:
-            if not member.isfile():
-                continue
-            name = member.name
-            if name in root_files:
-                tar.extract(member, destination, filter="data")
-            elif prefix and name.startswith(prefix):
-                relative = name.removeprefix(prefix)
-                if any(relative.startswith(p) if p.endswith("/") else relative == p
-                       for p in trial_files):
-                    tar.extract(member.replace(name=relative), destination, filter="data")
+    extract_tree(source, destination, workspace, entries=KNOWLEDGE_PATHS)
 
 
 def extract_task(data: bytes, destination: Path) -> None:
     """Restore only the task inputs, excluding results and replay settings."""
-    extract_tree(data, destination, task_only=True)
+    extract_tree(data, destination, entries=TASK_ENTRIES)
 
 
 def extract_artifact(data: bytes, source: str, destination: Path) -> None:
@@ -121,21 +107,27 @@ def extract_artifact(data: bytes, source: str, destination: Path) -> None:
 
 
 def extract_tree(
-    data: bytes, destination: Path, prefix: Path = Path("."), *, task_only: bool = False,
+    data: bytes | Path, destination: Path, prefix: Path = Path("."), *,
+    entries: tuple[str, ...] | None = None,
 ) -> None:
-    """Restore regular files below prefix, optionally limiting the root to task inputs."""
-    # Task extraction targets an existing, empty temporary directory.
-    destination.mkdir(parents=True, exist_ok=task_only)
-    with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as tar:
+    """Restore files under prefix, optionally selecting top-level entries.
+
+    Snapshots arrive as bytes. Read historical trials directly from disk to
+    avoid loading the full archive into memory for a single notebook.
+    """
+    destination.mkdir(parents=True, exist_ok=True)
+    source = tarfile.open(data) if isinstance(data, Path) else tarfile.open(fileobj=BytesIO(data))
+    with source as tar:
         for member in tar:
             name = Path(member.name)
             if name.is_absolute() or ".." in name.parts or not name.is_relative_to(prefix):
                 continue
-            if task_only and (not name.parts or name.parts[0] not in TASK_ENTRIES):
-                continue
             relative = name.relative_to(prefix)
-            if relative.parts and (member.isfile() or member.isdir()):
-                tar.extract(member.replace(name=str(relative)), destination, filter="data")
+            if not relative.parts or not (member.isfile() or member.isdir()):
+                continue
+            if entries is not None and relative.parts[0] not in entries:
+                continue
+            tar.extract(member.replace(name=str(relative)), destination, filter="data")
 
 
 def winning_snapshot(initial: bytes, trial: bytes, winner: TrialMetadata) -> bytes:
@@ -154,16 +146,24 @@ def winning_snapshot(initial: bytes, trial: bytes, winner: TrialMetadata) -> byt
         return pack(root)
 
 
-def with_agents_md(snapshot: bytes, contents: bytes | None) -> bytes:
-    """Replace AGENTS.md in a new snapshot, preserving deletions on restart."""
+def replace_knowledge(workspace: Path, source: Path) -> None:
+    """Replace only designated knowledge entries, including intentional deletions."""
+    for name in KNOWLEDGE_PATHS:
+        target = workspace / name
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink(missing_ok=True)
+        if (source / name).exists():
+            copy_snapshot(source / name, target)
+
+
+def with_knowledge(snapshot: bytes, source: Path) -> bytes:
+    """Rebuild a runnable benchmark with its original code and new knowledge."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
         extract_task(snapshot, root)
-        path = root / "environment" / "app" / "AGENTS.md"
-        if contents is None:
-            path.unlink(missing_ok=True)
-        else:
-            path.write_bytes(contents)
+        replace_knowledge(root / "environment/app", source)
         write_nop_job(root)
         return pack(root)
 

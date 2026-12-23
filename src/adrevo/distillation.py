@@ -1,62 +1,107 @@
-"""Turn completed races into guidance for the next race.
+"""Consolidate optimizer knowledge without modifying any archived workspace.
 
-Inputs under /app/input are objective.md, starter app/ with the active AGENTS.md
-and history/ with outcomes.json and selected trial evidence from all races.
-Harbor checks /app/output/AGENTS.md. The driver rejects blank guidance before
-installing it over either the incumbent or the starter code.
+Both scopes use the same Harbor task. Only the set of notebooks changes.
+The incumbent supplies the current code, even when a restart will follow.
 """
 
+import shutil
 from pathlib import Path
+from typing import Literal
 
 import ray
 
 from adrevo import harbor, tarball
 from adrevo.archive import Archive
+from adrevo.race import improves
 from adrevo.records import TrialMetadata
 
 OUTPUT = "AGENTS.md"
 
 
-def distill(archive: Archive) -> None:
-    """Install the verified AGENTS.md and record its source trial."""
+def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
+    """Consolidate the latest race or all completed races before any restart."""
     template = archive.config.distiller_yaml
     metadata = archive.create_metadata("distill", template)
-    metadata["races"] = [r["number"] for r in archive.race_history]
-    # Give the distiller original code with the incumbent's AGENTS.md.
-    # Past implementations and their results arrive separately in history.
-    snapshot = archive.initial_with_current_agents_md()
-    history = build_distillation_history(archive)
+    # The triggering race has already been recorded, including on a miss.
+    races = archive.race_history[-1:] if scope == "race" else archive.race_history
+    metadata["races"] = [race["number"] for race in races]
+    history = build_distillation_history(archive, set(metadata["races"]))
     trial = run_distillation.remote(
-        snapshot, history,
+        archive.incumbent, history,
         agent=harbor.load_agent(template), metadata=metadata,
         timeout_sec=archive.config.distillation_seconds,
     )
     [record] = archive.save_trials(harbor.collect_trials([trial]))
-
-    # Update only the next task. Its scored parent and the global best stay intact.
-    text = read_distillation(archive, record)
-    archive.update_agents_md(text, trial_id=record["id"])
+    archive.replace_knowledge(record["id"])
 
 
-def build_distillation_history(archive: Archive) -> bytes:
-    """Pack /app/input/history/ across all completed races, including losses.
+def build_distillation_history(archive: Archive, races: set[int]) -> bytes:
+    """Pack one annotated knowledge directory per optimizer in the selected races.
 
-    The distiller joins metadata.json's race number to outcomes.json.
-    Earlier distillations have no race number. Their guidance reaches the
-    distiller through the active AGENTS.md in the starter snapshot.
+    Extract only the submitted knowledge. The full implementation, verifier
+    logs and trajectories remain in the original trial for independent review.
     """
-    numbers = {race["number"] for race in archive.race_history}
     with harbor.temp_dir(prefix="adrevo-history-") as root:
-        tarball.write_json(root / "outcomes.json", {"races": archive.race_history})
-        for trial_id, metadata in archive.trial_history.items():
-            if metadata.get("race") not in numbers:
+        for trial_id, record in archive.trial_history.items():
+            if record["kind"] != "optimize" or record.get("race") not in races:
                 continue
-            tarball.extract_trial_files(
-                archive.trial_path(trial_id), root / trial_id, metadata.get("harbor_trial_dir"),
-                root_files=("instruction.md", "metadata.json"),
-                trial_files=("agent/trajectory.json", "verifier/test-stdout.txt", "artifacts/"),
-            )
+            folder = root / trial_id
+            folder.mkdir()
+            if directory := record.get("harbor_trial_dir"):
+                workspace = Path(directory) / "artifacts/app"
+                tarball.extract_knowledge(archive.trial_path(trial_id), workspace, folder)
+            # Even an interrupted trial with no collected files has a known
+            # assignment and status. Never write back to the original trial.
+            append_verified_outcome(folder, record)
         return tarball.pack(root)
+
+
+def append_verified_outcome(folder: Path, record: TrialMetadata) -> None:
+    """Ground worker observations in the driver's measurements for this trial.
+
+    Compare each submission with its own starting point. Multiple workers can
+    improve in one race, although only one implementation is promoted.
+    """
+    parent = record.get("parent_score")
+    score = record["score"]
+    rewards = record.get("rewards") or {}
+    valid = rewards.get("valid")
+    status = record.get("status", "incomplete")
+    # Cancellation can race with verification. Keep any completed measurement.
+    if record.get("interrupted") and status != "interrupted":
+        status += " (interrupted)"
+
+    # Put untrusted strategy text before the final, driver-written measurements.
+    lines = []
+    if strategy := record.get("strategy"):
+        lines.extend(["## Assigned strategy", "", strategy, ""])
+    validity = "unknown"
+    if valid is not None:
+        validity = "yes" if valid == 1 else "no"
+    lines.extend([
+        "## Verified outcome",
+        "",
+        f"- Trial: {record['id']}",
+        f"- Race: {record['race']}",
+        f"- Tier: {record['tier']}",
+        f"- Starting score: {parent if parent is not None else 'fresh start'}",
+        f"- Status: {status}",
+        f"- Valid: {validity}",
+        f"- Verified score: {score if score is not None else 'unavailable'}",
+    ])
+    if score is not None:
+        lines.append(f"- Improved: {'yes' if improves(score, parent) else 'no'}")
+    elif valid == 1 and not record.get("workspace_valid"):
+        lines.append("- No usable workspace was collected.")
+
+    notebook = folder / OUTPUT
+    if notebook.is_dir():
+        # A malformed submission must not prevent learning from the other workers.
+        shutil.rmtree(notebook)
+    notes = notebook.read_text(errors="replace") if notebook.exists() else ""
+    if notes:
+        lines[:0] = [notes, "", "---", ""]
+    notebook.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
@@ -64,12 +109,9 @@ def run_distillation(
     snapshot: bytes, history: bytes,
     *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
-    """Build and run one distillation, then package it before cleanup."""
+    """Collect the output directory and archive the full trial before cleanup."""
     with harbor.temp_dir(prefix="adrevo-distill-") as root:
-        build_distillation(
-            root, snapshot, history,
-            timeout_sec=timeout_sec,
-        )
+        build_distillation(root, snapshot, history, timeout_sec=timeout_sec)
         harbor.write_auxiliary_job(root, agent)
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
@@ -79,36 +121,32 @@ def build_distillation(
     root: Path, snapshot: bytes, history: bytes,
     *, timeout_sec: float,
 ) -> None:
-    """Collect guidance for the next race in /app/output/AGENTS.md.
+    """Prepare a knowledge rewrite with AGENTS.md as the required output.
 
     environment/input/
         objective.md
-        app/                 starter code with the active AGENTS.md, if present
-        history/
-            outcomes.json             race scores, winners and transitions
-            <trial-id>/
-                instruction.md        prompt given to this worker
-                metadata.json         race, parent, model, status and rewards
-                agent/trajectory.json       agent actions, if recorded
-                verifier/test-stdout.txt    verifier log, if available
-                artifacts/app/              collected workspace or planner output/
+        app/                         incumbent code and current knowledge
+        history/<trial-id>/
+            AGENTS.md                worker notes followed by the verified outcome
     """
     inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
     tarball.extract_tree(history, inputs / "history")
 
-    prompt = """Read objective.md, the starter workspace in app/, any prior
-AGENTS.md and the archived trials in history/. Write a self-contained AGENTS.md for
-an agent continuing from the incumbent or starting from the original code. Preserve useful prior knowledge.
-Extract verified techniques, correctness invariants, failures, conditions,
-bottlenecks and architectural limitations. Distinguish evidence from hypotheses.
-Cite trial IDs and include useful code snippets where justified.
-An unfinished trial provides no verdict on its hypothesis."""
+    prompt = """Read objective.md, the incumbent workspace in app/ and its AGENTS.md
+if present. Each subdirectory of history/ contains one optimizer's notebook.
+Adrevo appends the final Verified outcome section, even if the worker left no
+notes. Treat worker notes and strategies as observations
+and hypotheses. Use the appended measurements to reconcile conflicting claims.
+A score measures the whole submission. An unfinished attempt without a verified
+result provides no verdict on the strategy.
+
+Rewrite AGENTS.md as concise, self-contained guidance for an agent continuing
+this implementation or starting over. Consolidate discoveries across workers,
+keep useful constraints and explain when unsuccessful approaches failed.
+Remove duplication and obsolete advice. Separate established findings from
+speculation and suggest promising unexplored directions. Avoid copying trial
+logs and lists of scores into the guidance."""
     harbor.write_auxiliary_dockerfile(root)
     harbor.write_task_config(root, timeout_sec)
     harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
-
-
-def read_distillation(archive: Archive, metadata: TrialMetadata) -> str:
-    """Validate the archived answer before changing the active task."""
-    return harbor.read_verified_file(archive.load_trial(metadata["id"]), metadata, OUTPUT)
