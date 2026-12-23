@@ -52,36 +52,44 @@ def build_optimization(
     """Build the scored task. The Dockerfile installs environment/app/ at /app.
 
     Worker root/
-        instruction.md       original objective, strategy and starting score
+        instruction.md       optimizer role, strategy and starting score
         task.toml            original benchmark configuration
         environment/
             Dockerfile       original build instructions
-            app/             winning workspace or starter with optional AGENTS.md
+            app/             incumbent code and project guide
         tests/               original trusted verifier
         solution/            original reference solution, when present
     """
     tarball.extract_task(snapshot, root)
-    instruction = root / "instruction.md"
+    # The source instruction is for standalone Harbor runs. Give this worker
+    # one role and let the workspace define the project-specific procedures.
     target = (
         f"The verified starting score is {parent_score}."
-        if parent_score is not None else "Start fresh."
+        if parent_score is not None else "There is no verified starting score yet."
     )
-    instruction.write_text(instruction.read_text() + f"""
+    (root / "instruction.md").write_text(f"""Improve the implementation in /app.
 
-## Coordinated initial strategy
+Read /app/AGENTS.md first. Follow its objective, constraints, evaluation
+procedure, stopping criterion and submission requirements. Use its accumulated
+findings to guide your experiments. {target}
+
+## Suggested strategy
 
 {strategy}
 
-{target} Read AGENTS.md if present and optimize the original objective autonomously.
-Run the local evaluator repeatedly, profile, experiment and change direction
-when useful. The strategy is a starting hypothesis. Keep the evaluation criteria
-fixed and submit your best locally valid implementation. Harbor will independently
-validate and score the final submission.
+## Experiment and submit
 
-Maintain /app/AGENTS.md as you work. Create it if missing. Record experiments,
-observed results, constraints, failed approaches and promising next steps.
-Explain when a finding applies and distinguish measurements from hypotheses.
-Keep useful inherited guidance concise so the next worker can act on it.
+Treat the strategy as a starting hypothesis. Adapt or abandon it as evidence
+warrants. Measure the baseline, evaluate changes locally and retain your best
+valid implementation. Stop experimenting as soon as the project's stopping
+criterion is met, even if the suggested strategy has more steps. Keep the
+evaluation criteria fixed. Harbor independently verifies the submission.
+
+Maintain /app/AGENTS.md as you work. Preserve the project definition, including
+constraints, evaluation steps, stopping criterion and submission requirements.
+Update the research notes with measured results, unsuccessful approaches,
+limitations and promising next steps. Distinguish observations from hypotheses
+and keep the guide concise.
 """)
 
 

@@ -19,7 +19,6 @@ from docker.errors import DockerException
 from adrevo import harbor
 from adrevo.config import AdrevoConfig, Transition
 from adrevo.search import search
-from adrevo.verify import verify as verify_layouts
 
 app = typer.Typer()
 
@@ -174,25 +173,6 @@ def _ray_session(address: str | None, debug: bool):
     finally:
         signal.signal(signal.SIGTERM, previous)
         ray.shutdown()
-
-
-@app.command()
-def verify(
-    task_dir: Path = typer.Argument(..., exists=True, file_okay=False, resolve_path=True),
-    config: Path | None = typer.Option(None, help="Python config relative to the task."),
-    non_interactive: bool = typer.Option(False, help="Disable config selection prompts."),
-) -> None:
-    """Check all five task layouts locally with Docker and Harbor's nop agent."""
-    if not docker_is_available():
-        typer.echo("Error: Could not connect to the Docker daemon.", err=True)
-        raise typer.Exit(code=1)
-    settings = _load_project_config(task_dir, config, non_interactive)
-    try:
-        harbor.validate_base_task(settings.base_task)
-    except (OSError, ValueError) as exc:
-        raise typer.BadParameter(f"Cannot verify task. {exc}") from exc
-    if not verify_layouts(settings):
-        raise typer.Exit(code=1)
 
 
 @app.command()

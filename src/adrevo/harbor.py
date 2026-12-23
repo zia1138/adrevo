@@ -30,6 +30,11 @@ def validate_base_task(root: Path) -> None:
         if not (root / name).is_file():
             raise ValueError(f"Missing base task file {root / name}")
 
+    # All search roles read the project definition from the collected workspace.
+    guide = root / "environment/app/AGENTS.md"
+    if guide.is_symlink() or not guide.is_file() or not guide.read_text().strip():
+        raise ValueError(f"Provide a nonempty project guide at {guide}")
+
     # Every optimizer and nop snapshot relies on the same collected workspace.
     path = root / "task.toml"
     config = TaskConfig.model_validate_toml(path.read_text())
@@ -84,22 +89,10 @@ COPY --chown=agent:agent input/ /app/input/
 
 
 def prepare_auxiliary_inputs(root: Path, snapshot: bytes) -> Path:
-    """Stage the objective and workspace under /app/input for task-specific additions."""
+    """Stage the incumbent workspace, including its project guide, for inspection."""
     inputs = root / "environment" / "input"
-    inputs.mkdir(parents=True)
-    (inputs / "objective.md").write_text(tarball.read_text(snapshot, "instruction.md"))
     tarball.extract_tree(snapshot, inputs / "app", Path("environment/app"))
     return inputs
-
-
-def write_instruction(root: Path, prompt: str, *, output: str) -> None:
-    """Tell the agent where to read inputs and write its answer."""
-    (root / "instruction.md").write_text(prompt.strip() + f"""
-
-Input paths are relative to /app/input. Treat them as read-only data. Do not
-implement the optimization or run the evaluator. Write your answer to
-/app/output/{output}. The verifier checks that this file exists and is nonempty.
-""")
 
 
 def write_task_config(root: Path, timeout_sec: float) -> None:
@@ -212,11 +205,6 @@ def write_auxiliary_job(root: Path, agent: dict) -> None:
         "verifier": {"disable": False},
         "artifacts": ["/app/output"],
     })
-
-
-def write_verification_job(root: Path) -> None:
-    """Run a layout check without using any project agent or model settings."""
-    _write_trial_job(root, {"schema_version": 2, "agents": [{"name": "nop"}]})
 
 
 def _write_trial_job(root: Path, settings: dict) -> None:

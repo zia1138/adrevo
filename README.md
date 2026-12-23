@@ -21,21 +21,11 @@ The full [example configuration](examples/circle_packing/config.py) includes Cod
 uv run adrevo run examples/circle_packing --config config.py --coordination peer --verbose
 ```
 
-## Verify task layouts
-
-```bash
-uv run adrevo verify examples/circle_packing --config config_simple.py
-```
-
-This builds all five tasks locally and runs each with Harbor's `nop` agent, without starting Ray, creating a search archive or calling a model. A temporary verifier checks that the agent can read the starter files and task inputs and write to the expected directory. Each check earns 1 on success and 0 on a failed filesystem check. The command exits nonzero if any check fails. Set `ADREVO_DEBUG_DIR` to keep the generated tasks and logs.
-
-Verification requires Docker. When the verifier and agent run as different users, the image needs `runuser`. The checks do not run the benchmark evaluator or validate model credentials.
-
 ## Harbor tasks
 
 Each linked module contains the task builder, prompt, Ray worker and output reader. Optimization uses the benchmark's own Dockerfile and execution users. For planning and distillation, [harbor.py](src/adrevo/harbor.py) writes the same Dockerfile into each task. It runs the agent as `agent` and the verifier as `root`.
 
-The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/output/` before copying `environment/input/` to `/app/input/`. Docker can reuse the installation layers on the same builder when inputs change. No manual build or image tag is required. Planners receive `objective.md` and the incumbent `app/` workspace. They use its optional `AGENTS.md` to learn from prior experiments and avoid repeating unsuccessful strategies.
+The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/output/` before copying `environment/input/` to `/app/input/`. Docker can reuse the installation layers on the same builder when inputs change. No manual build or image tag is required. Planners inspect the incumbent workspace at `/app/input/app/`. Its `AGENTS.md` describes the project and records prior findings.
 
 | Task | Inputs | Required output |
 | --- | --- | --- |
@@ -43,7 +33,7 @@ The auxiliary Dockerfile installs Python and Pi and creates a writable `/app/out
 | [Negotiation](src/adrevo/negotiation.py) | Planning inputs, worker ID and `proposals.json` keyed by worker ID | Revised `/app/output/strategy.md` |
 | [Portfolio](src/adrevo/portfolio.py) | Planning inputs and ordered `workers.json` | `/app/output/strategies.json` containing one nonblank string per slot in order |
 | [Optimization](src/adrevo/optimization.py) | Original benchmark, current workspace, strategy and optional starting score | Nonempty `/app`, passing validity metric and finite score |
-| [Distillation](src/adrevo/distillation.py) | `objective.md`, incumbent `app/` and annotated optimizer notebooks from the selected races | Nonblank `/app/output/AGENTS.md` |
+| [Distillation](src/adrevo/distillation.py) | Incumbent `app/` and annotated optimizer notebooks from the selected races | Nonblank `/app/output/AGENTS.md` |
 
 For planning and distillation, Harbor checks that the answer file exists and has content. The driver validates the archived answer before using it. Optimization uses the benchmark’s own verifier.
 
@@ -69,7 +59,9 @@ Choose one coordination policy for the run.
 
 ## What evolves
 
-Put the starter workspace in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. An agent can add, change or delete files there, including an optional `AGENTS.md`.
+Put the starter workspace in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. Include a nonblank [AGENTS.md](examples/circle_packing/environment/app/AGENTS.md) describing the objective, constraints, evaluation steps and submission requirements. Keep research notes in the same file.
+
+The project's `instruction.md` remains available for standalone Harbor runs. During search each builder writes its own complete `instruction.md` for its role. All roles use the workspace guide for project details. Optimizers and distillers can revise the guide and are instructed to preserve the project definition.
 
 Declare the workspace in the benchmark's `task.toml` so every optimizer and nop snapshot collects it at `artifacts/app/`.
 
@@ -82,7 +74,7 @@ source = "/app"
 
 Each race starts all optimizers from the same workspace and gives each its assigned strategy. The verifier writes numeric metrics such as `{"valid": 1, "reward": 2.51}` to `/logs/verifier/reward.json`. Adrevo maximizes the finite `reward` only when `valid` equals 1 and Harbor collected a usable workspace. Circle packing maps the evaluator's `correct` flag to `valid` and `combined_score` to `reward`.
 
-The first valid winner establishes the incumbent. Any strictly higher score replaces it and resets the consecutive failure count. Ties count as misses. When promoting a winner, the driver **replaces** `environment/app/` in a copy of the starter task with the winner's collected workspace, so deleted files stay deleted. The original task still supplies the Dockerfile, objective and trusted tests. The global best tracks the highest verified score across all tiers.
+The first valid winner establishes the incumbent. Any strictly higher score replaces it and resets the consecutive failure count. Ties count as misses. When promoting a winner, the driver **replaces** `environment/app/` in the active task with the winner's collected workspace, so deleted implementation files stay deleted. The original task still supplies the Dockerfile and trusted tests. The global best tracks the highest verified score across all tiers.
 
 The race deadline starts after coordination and submission. Workers finish packaging before Ray makes their results available. The driver checks each score before fetching its tarball. On the first qualifying result, `first_win` requests immediate interruption, `grace` shortens the deadline to at most the grace interval, and `finish` keeps the original deadline. The driver waits for Harbor teardown and ranks verified submissions that finished during shutdown too.
 
@@ -107,7 +99,7 @@ Here the first miss distills the latest race and stays in `explore`. A second co
 - **Progress** means a strictly better incumbent or the first valid result after a fresh start. The driver promotes the winner unchanged, resets the stagnation count and takes `on_progress`. A tier can return to cheaper workers when progress resumes.
 - **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress or a tier change resets the count. To wait one race before intervening, put a transition to the same tier with no other actions first.
 - **Distillation** follows selection. Set `distill="race"` for the latest race or `distill="history"` for all completed races across tiers and restarts. The default `"none"` skips distillation. It can run on either progress or stagnation.
-- **Restart** restores the starter implementation and clears its score. It retains the current knowledge, including any deletion of the original notebook. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
+- **Restart** restores the starter implementation and clears its score. It carries the current project guide into the starter workspace. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
 
 The driver records the failure count and selected transition in `search.json`. The final race still executes any configured transition, including a paid distillation. `max_races` caps optimization races only.
 
@@ -147,13 +139,12 @@ From that directory, `harbor run -c job.yaml` replays the task under a fresh job
 
 ## Automatic distillation
 
-Optimization agents maintain `/app/AGENTS.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. A missing notebook has no effect on scoring. Promotion carries the winner's workspace forward exactly as collected.
+Optimization agents maintain `/app/AGENTS.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. If a winning worker omits or empties the guide, promotion retains the previous guide in the new snapshot. This fallback leaves the score and archived submission unchanged.
 
-Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. Both scopes use the same [distiller](src/adrevo/distillation.py). It receives the objective, the current implementation and a temporary copy of each selected optimizer's knowledge.
+Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. Both scopes use the same [distiller](src/adrevo/distillation.py). It receives the incumbent workspace and a temporary copy of each selected optimizer's knowledge.
 
 ```text
 /app/input/
-├── objective.md
 ├── app/                         current incumbent
 └── history/
     ├── 000042-optimize/AGENTS.md
@@ -181,7 +172,7 @@ Each Ray worker returns two references, one for the trial tarball and one for it
 
 All five tasks use `archive.save_trials(harbor.collect_trials(trials))`. Harbor retrieves the results in submission order. The archive writes each tarball unchanged, registers its metadata in `trial_history` and appends the batch to `trials.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/tarball.py) once per change. Planners and optimizers receive the same snapshot, including any `AGENTS.md` in the workspace. Only the distiller receives a history tarball. It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the trial archives.
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/tarball.py) once per change. Planners and optimizers receive the same snapshot, including the current `AGENTS.md`. Only the distiller receives a history tarball. It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the trial archives.
 
 With Ray initialized, call the Python entry point using your project configuration.
 

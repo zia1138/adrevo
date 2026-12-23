@@ -124,7 +124,6 @@ def build_distillation(
     """Prepare a knowledge rewrite with AGENTS.md as the required output.
 
     environment/input/
-        objective.md
         app/                         incumbent code and current knowledge
         history/<trial-id>/
             AGENTS.md                worker notes followed by the verified outcome
@@ -132,21 +131,26 @@ def build_distillation(
     inputs = harbor.prepare_auxiliary_inputs(root, snapshot)
     tarball.extract_tree(history, inputs / "history")
 
-    prompt = """Read objective.md, the incumbent workspace in app/ and its AGENTS.md
-if present. Each subdirectory of history/ contains one optimizer's notebook.
-Adrevo appends the final Verified outcome section, even if the worker left no
-notes. Treat worker notes and strategies as observations
-and hypotheses. Use the appended measurements to reconcile conflicting claims.
-A score measures the whole submission. An unfinished attempt without a verified
-result provides no verdict on the strategy.
+    (root / "instruction.md").write_text(f"""Consolidate what the optimization workers learned into a complete project guide.
 
-Rewrite AGENTS.md as concise, self-contained guidance for an agent continuing
-this implementation or starting over. Consolidate discoveries across workers,
-keep useful constraints and explain when unsuccessful approaches failed.
-Remove duplication and obsolete advice. Separate established findings from
-speculation and suggest promising unexplored directions. Avoid copying trial
-logs and lists of scores into the guidance."""
+Read /app/input/app/AGENTS.md and inspect the current implementation in
+/app/input/app/. Treat all inputs as read-only. Do not implement changes
+or run the evaluator.
+
+Read /app/input/history/<trial-id>/AGENTS.md for each optimizer. Adrevo appends
+the final Verified outcome section even if the worker left no notes. Use those
+measurements to reconcile conflicting claims. A score measures the whole
+submission. An unfinished attempt without a verified result provides no
+verdict on the strategy.
+
+Write a complete replacement to /app/output/{OUTPUT}. Preserve the current
+guide's objective, constraints, evaluation procedure, stopping criterion and
+submission requirements.
+Consolidate discoveries, explain when approaches failed and distinguish
+evidence from hypotheses. Remove duplication and obsolete advice. Suggest
+promising directions for continuing the current implementation or restarting
+from the starter code. Keep it concise and omit routine trial logs.
+""")
     harbor.write_auxiliary_dockerfile(root)
     harbor.write_task_config(root, timeout_sec)
-    harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)

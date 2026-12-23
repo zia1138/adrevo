@@ -110,13 +110,13 @@ class Archive:
         self.race_history[-1]["distillation_id"] = trial_id
 
     def promote(self, trial_id: str) -> None:
-        """Adopt the entire winning workspace as collected, including its unedited notebook."""
+        """Adopt the winner, retaining the previous guide if the worker omitted it."""
         winner = self.trial_history[trial_id]
         score = winner["score"]
         if score is None:
             raise ValueError(f"Cannot promote unscored trial {trial_id}")
 
-        self.incumbent = tarball.winning_snapshot(self.initial, self.load_trial(trial_id), winner)
+        self.incumbent = tarball.winning_snapshot(self.incumbent, self.load_trial(trial_id), winner)
         self.incumbent_id = trial_id
         best_score = self.best_score
         if best_score is None or score > best_score:

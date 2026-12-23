@@ -1,6 +1,6 @@
 """Revise each strategy against a frozen snapshot of all peers.
 
-Inputs under /app/input are objective.md, app/ and
+Inputs under /app/input are the incumbent app/ workspace and
 proposals.json keyed by worker ID. The prompt identifies the current worker.
 Harbor checks /app/output/strategy.md. The driver rejects blank revisions
 before routing them to the next round or the optimizer in the same slot.
@@ -72,7 +72,6 @@ def build_negotiation(
     """Collect a revised strategy in /app/output/strategy.md.
 
     environment/input/
-        objective.md
         app/
         proposals.json       previous round keyed by zero-based worker ID
     """
@@ -80,17 +79,22 @@ def build_negotiation(
     by_worker = dict(enumerate(proposals))
     (inputs / "proposals.json").write_text(json.dumps(by_worker, indent=2) + "\n")
 
-    prompt = f"""You are worker {worker_id}. Read proposals.json for
-the previous round of proposals from all workers. Read objective.md and the
-current app/ workspace. Use app/AGENTS.md if present to identify past failures
-and avoid repeating them without a new reason.
+    (root / "instruction.md").write_text(f"""You are worker {worker_id}. Revise your own proposed strategy.
 
-Revise your own strategy to complement the others. When two proposals overlap,
-the lower ID keeps its direction by default. The higher ID should diversify
-unless replication is especially valuable. Return only your own proposal."""
+Read /app/input/app/AGENTS.md for the objective, constraints and prior findings.
+Inspect the current implementation in /app/input/app/ and all proposals in
+/app/input/proposals.json, keyed by worker ID. Treat these inputs as read-only.
+Leave implementation and evaluation to the optimizer.
+
+Choose a direction that complements your peers. When proposals overlap, the
+lower ID keeps its direction by default. The higher ID should diversify unless
+replication is especially valuable. Justify revisiting any known failure.
+
+Write only your revised strategy to /app/output/{OUTPUT}. Include the hypothesis,
+expected benefit and first experiment so the optimizer can use it on its own.
+""")
     harbor.write_auxiliary_dockerfile(root)
     harbor.write_task_config(root, timeout_sec)
-    harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 
 

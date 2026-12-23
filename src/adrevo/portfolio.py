@@ -1,6 +1,6 @@
 """Assign strategies to all optimizer slots in one Harbor trial.
 
-Inputs under /app/input are objective.md, app/ and
+Inputs under /app/input are the incumbent app/ workspace and
 workers.json in assignment order. Harbor checks /app/output/strategies.json.
 The driver requires a JSON array of one nonblank string per slot. All
 strategies share the generator's trial ID.
@@ -81,7 +81,6 @@ def build_portfolio(
     """Collect a JSON array in /app/output/strategies.json.
 
     environment/input/
-        objective.md
         app/
         workers.json         ordered public descriptions of the optimizer slots
     """
@@ -89,18 +88,22 @@ def build_portfolio(
     (inputs / "workers.json").write_text(json.dumps(workers, indent=2) + "\n")
     count = len(workers)
 
-    prompt = f"""Read objective.md and the current app/ workspace. Use app/AGENTS.md
-if present to avoid repeating unsuccessful approaches without a new reason.
-Read workers.json for worker capabilities and output order. Propose {count}
-complementary engineering strategies to maximize the team's best verified
-improvement. Favor diversity unless replication looks more promising. Give
-each worker a starting hypothesis and room to experiment.
+    (root / "instruction.md").write_text(f"""Plan a portfolio of {count} strategies for parallel optimizers.
 
-Return a JSON array of exactly {count} nonempty strings in worker order.
-Omit Markdown fences and any additional prose."""
+Read /app/input/app/AGENTS.md for the objective, constraints and prior findings.
+Inspect the implementation in /app/input/app/ and the worker capabilities and
+slot order in /app/input/workers.json. Treat these inputs as read-only.
+Leave implementation and evaluation to the optimizers.
+
+Choose complementary approaches to maximize the team's best verified result.
+Justify revisiting failed approaches or replicating an experiment. Give each
+worker a self-contained hypothesis, expected benefit and first experiment.
+
+Write /app/output/{OUTPUT} as a JSON array of exactly {count} nonempty strings,
+one per worker in slot order. Omit Markdown fences and additional prose.
+""")
     harbor.write_auxiliary_dockerfile(root)
     harbor.write_task_config(root, timeout_sec)
-    harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 
 

@@ -130,17 +130,25 @@ def extract_tree(
             tar.extract(member.replace(name=str(relative)), destination, filter="data")
 
 
-def winning_snapshot(initial: bytes, trial: bytes, winner: TrialMetadata) -> bytes:
-    """Keep the trusted benchmark and replace its entire app with the verified output."""
+def winning_snapshot(incumbent: bytes, trial: bytes, winner: TrialMetadata) -> bytes:
+    """Adopt the winning workspace and retain a usable guide for the next race."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        extract_task(initial, root)
+        extract_task(incumbent, root)
         app = root / "environment" / "app"
-        # A winner may have deleted starter files. Never merge the two trees.
+        guide = app / "AGENTS.md"
+        previous_guide = guide.read_bytes()
+        # A winner may have deleted implementation files. Never merge the two trees.
         shutil.rmtree(app)
         extract_artifact(trial, "/app", app)
         if not any(app.iterdir()):
             raise ValueError(f"Missing workspace in {winner['id']}")
+        # A missing notebook does not affect scoring. Restore the previous
+        # project definition only in the snapshot, leaving raw artifacts intact.
+        if guide.is_dir():
+            shutil.rmtree(guide)
+        if not guide.is_file() or not guide.read_text(errors="ignore").strip():
+            guide.write_bytes(previous_guide)
         write_nop_job(root)
         write_json(root / "metadata.json", {"source_trial_id": winner["id"], "score": winner["score"]})
         return pack(root)

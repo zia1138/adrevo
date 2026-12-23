@@ -1,6 +1,6 @@
 """Generate one independent strategy per optimizer.
 
-Inputs under /app/input are objective.md and the incumbent app/ workspace.
+The incumbent workspace and its project guide are under /app/input/app/.
 Harbor checks /app/output/strategy.md. The driver rejects blank text and
 pairs each strategy with its trial ID for negotiation or optimization.
 """
@@ -56,18 +56,22 @@ def build_proposal(root: Path, snapshot: bytes, *, timeout_sec: float) -> None:
     """Collect one independent hypothesis in /app/output/strategy.md.
 
     environment/input/
-        objective.md
         app/
     """
     harbor.prepare_auxiliary_inputs(root, snapshot)
 
-    prompt = """Read objective.md and the current app/ workspace, including app/AGENTS.md
-if present. Propose an independent strategy informed by prior findings. Explain
-your hypothesis, likely benefit and first experiment. If revisiting a failed
-approach, explain what has changed."""
+    (root / "instruction.md").write_text(f"""Propose one strategy for another agent to implement.
+
+Read /app/input/app/AGENTS.md for the objective, constraints and prior findings.
+Inspect the current implementation in /app/input/app/. Treat the workspace as
+read-only. Leave implementation and evaluation to the optimizer.
+
+Write a concise proposal to /app/output/{OUTPUT}. Explain your hypothesis,
+why it could improve the objective and the first experiment to try. If a
+similar approach failed before, explain what has changed.
+""")
     harbor.write_auxiliary_dockerfile(root)
     harbor.write_task_config(root, timeout_sec)
-    harbor.write_instruction(root, prompt, output=OUTPUT)
     harbor.write_file_verifier(root, output=OUTPUT)
 
 
