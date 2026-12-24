@@ -8,6 +8,7 @@ agents:
     kwargs:
       skip_install: true
       reasoning_effort: high
+      max_output_tokens: 4096 # cerebras reserves a big block so you hit tpm limits too fast without setting this, set to longest output response
     model_name: inkling-2-small
     base_url: https://api.cerebras.ai/v1
     model_api_format: openai_chat_completions
