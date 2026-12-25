@@ -4,13 +4,12 @@ import math
 import os
 import signal
 import subprocess
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-import ray
 import yaml
 from harbor.constants import MAIN_SERVICE_NAME
 from harbor.models.job.config import JobConfig
@@ -216,26 +215,9 @@ def _write_trial_job(root: Path, settings: dict) -> None:
     (root / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
 
 
-@ray.remote(num_cpus=0)
-class Cancellation:
-    """One signal per optimization race, reachable even when workers occupy all Ray CPUs."""
-
-    def __init__(self):
-        self.cancelled = False
-
-    def cancel(self) -> None:
-        self.cancelled = True
-
-    def is_set(self) -> bool:
-        return self.cancelled
-
-
-def cancel_race(stop) -> None:
-    """Signal every optimizer before the driver starts fetching tarballs."""
-    ray.get(stop.cancel.remote())
-
-
-def _run_harbor(job_yaml: Path, metadata: TrialMetadata, stop) -> None:
+def _run_harbor(
+    job_yaml: Path, metadata: TrialMetadata, stop_requested: Callable[[], bool] | None,
+) -> None:
     """Record the Harbor process lifetime, including teardown after cancellation.
 
     A pre-launch cancellation sets status to "cancelled_before_start" and
@@ -245,7 +227,7 @@ def _run_harbor(job_yaml: Path, metadata: TrialMetadata, stop) -> None:
     metadata["elapsed_sec"] = 0.0
     metadata["interrupted"] = False
     metadata["exit_code"] = None
-    if stop is not None and ray.get(stop.is_set.remote()):
+    if stop_requested is not None and stop_requested():
         metadata["status"] = "cancelled_before_start"
         return
     started = monotonic()
@@ -256,10 +238,10 @@ def _run_harbor(job_yaml: Path, metadata: TrialMetadata, stop) -> None:
         start_new_session=True,
     )
     try:
-        if stop is None:
+        if stop_requested is None:
             process.wait()
         else:
-            while process.poll() is None and not ray.get(stop.is_set.remote()):
+            while process.poll() is None and not stop_requested():
                 sleep(0.2)
     finally:
         if process.poll() is None:
@@ -361,23 +343,27 @@ def execute(root: Path, metadata: TrialMetadata) -> None:
     If execution fails early, some fields may be absent. The exception
     handler records status="worker_error", error and rewards=None.
     """
-    _execute(root, metadata, stop=None)
+    _execute(root, metadata, stop_requested=None)
 
 
-def execute_race_trial(root: Path, metadata: TrialMetadata, stop) -> None:
+def execute_race_trial(
+    root: Path, metadata: TrialMetadata, stop_requested: Callable[[], bool],
+) -> None:
     """Run an optimizer until completion or race cancellation.
 
     Uses the same metadata fields as execute(). On cancellation, give Harbor
     time to tear down and check for a result that finished before SIGINT.
     """
-    _execute(root, metadata, stop)
+    _execute(root, metadata, stop_requested)
 
 
-def _execute(root: Path, metadata: TrialMetadata, stop) -> None:
+def _execute(
+    root: Path, metadata: TrialMetadata, stop_requested: Callable[[], bool] | None,
+) -> None:
     """Share result parsing and error reporting across both execution paths."""
     metadata["score"] = None
     try:
-        _run_harbor(root / "job.yaml", metadata, stop)
+        _run_harbor(root / "job.yaml", metadata, stop_requested)
         read_result(root / "jobs", metadata)
         if directory := metadata.get("harbor_trial_dir"):
             app = root / directory / "artifacts" / "app"
@@ -389,37 +375,3 @@ def _execute(root: Path, metadata: TrialMetadata, stop) -> None:
         metadata["status"] = "worker_error"
         metadata["error"] = str(exc)
         metadata["rewards"] = None
-
-
-def cancel_and_collect(trials: list) -> Iterator[tuple[bytes, TrialMetadata]]:
-    """Stop outstanding workers and recover finished peers during exceptional shutdown."""
-    for _, metadata_ref in trials:
-        with suppress(ray.exceptions.RayError):
-            ray.cancel(metadata_ref, force=False)
-
-    # Wait for each worker's cleanup. A cancelled task has no return value.
-    for data_ref, metadata_ref in trials:
-        with suppress(ray.exceptions.RayError):
-            yield ray.get(data_ref), ray.get(metadata_ref)
-
-
-def collect_trials(trials: list) -> Iterator[tuple[bytes, TrialMetadata]]:
-    """Stream submitted trials in worker order. Report failures after saving peers."""
-    errors = []
-    for index, (data_ref, metadata_ref) in enumerate(trials):
-        try:
-            metadata = ray.get(metadata_ref)
-            data = ray.get(data_ref)
-        except KeyboardInterrupt:
-            yield from cancel_and_collect(trials[index:])
-            raise
-        except ray.exceptions.RayError as exc:
-            errors.append(exc)
-            continue
-
-        yield data, metadata
-        if metadata.get("status") == "worker_error":
-            errors.append(RuntimeError(f"{metadata['id']}: {metadata.get('error')}"))
-
-    if errors:
-        raise errors[0]

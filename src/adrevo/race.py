@@ -4,7 +4,7 @@ from time import monotonic
 
 import ray
 
-from adrevo import harbor
+from adrevo import harbor, parallel
 from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.coordination import coordinate
@@ -25,18 +25,18 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
 
     # 2. Launch independent Harbor trials from the same checkpoint so one
     # worker's edits cannot change another worker's starting conditions.
-    stop = harbor.Cancellation.remote()
+    stop = parallel.Cancellation.remote()
     trials = []
     try:
         workers = zip(tier.workers(), strategies, strict=True)
-        for slot, (template, (text, strategy_id)) in enumerate(workers):
+        for slot, (template, strategy) in enumerate(workers):
             metadata = archive.create_metadata("optimize", template, tier, slot)
-            metadata["strategy_id"] = strategy_id
+            metadata["strategy_id"] = strategy.trial_id
             trial = run_optimization.remote(
                 archive.incumbent,
                 settings=harbor.load_template(template),
                 metadata=metadata,
-                strategy=text,
+                strategy=strategy.text,
                 stop=stop,
             )
             trials.append(trial)
@@ -49,24 +49,20 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
         # Even a partial launch must stop and drain. Signal the optimizers
         # before fetching tarballs so transfers cannot delay cancellation.
         try:
-            harbor.cancel_race(stop)
+            parallel.cancel_race(stop)
         finally:
-            completed = archive.save_trials(harbor.collect_trials(trials))
+            completed = archive.save_trials(parallel.collect_trials(trials))
 
     # 4. Rank all verified, reusable submissions after teardown. The first
     # improvement may have triggered cancellation while a better trial was
     # finishing. Submission order breaks ties independently of Ray timing.
-    winner_id = None
-    score = None
-    for record in completed:
-        if improves(record["score"], score):
-            winner_id = record["id"]
-            score = record["score"]
+    winner = select_winner(completed)
+    score = winner["score"] if winner is not None else None
 
     return {
         "number": len(archive.race_history) + 1, "tier": tier.name,
         "incumbent_score": archive.incumbent_score,
-        "winner": winner_id, "score": score,
+        "winner": winner["id"] if winner is not None else None, "score": score,
         "improved": improves(score, archive.incumbent_score),
         "stop_reason": reason, "stop_policy": tier.stop_policy,
         "race_seconds": tier.race_seconds, "grace_seconds": tier.grace_seconds,
@@ -95,3 +91,18 @@ def wait_for_winner(trials: list, tier: Tier, incumbent_score: float | None) -> 
                     deadline = grace_end
                     reason = "grace"
     return "all_finished"
+
+
+def select_winner(trials: list[TrialMetadata]) -> TrialMetadata | None:
+    """Choose the best scored trial, keeping the earliest submission on a tie.
+
+    A race can have a winner even if it failed to improve the incumbent.
+    Only the search policy decides whether to promote that winner.
+    """
+    winner = None
+    best_score = None
+    for trial in trials:
+        if improves(trial["score"], best_score):
+            winner = trial
+            best_score = trial["score"]
+    return winner

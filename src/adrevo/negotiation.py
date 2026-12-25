@@ -11,19 +11,21 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, tarball
+from adrevo import harbor, parallel, tarball
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.records import TrialMetadata
+from adrevo.records import Strategy, TrialMetadata
 
 OUTPUT = "strategy.md"
 
 
+# Driver orchestration
+
 def negotiate(
     archive: Archive, tier: Tier,
     round_no: int, proposals: list[str],
-) -> list[tuple[str, str]]:
-    """Return (strategy, trial ID) pairs in worker order."""
+) -> list[Strategy]:
+    """Return strategies in worker order, each linked to its own trial."""
     if len(proposals) != len(tier.workers()):
         raise ValueError("Negotiation needs one proposal per worker")
     trials = []
@@ -39,13 +41,15 @@ def negotiate(
             trials.append(trial)
     except (Exception, KeyboardInterrupt):
         # Keep any finished peers if a later submission fails.
-        archive.save_trials(harbor.cancel_and_collect(trials))
+        archive.save_trials(parallel.cancel_and_collect(trials))
         raise
 
-    records = archive.save_trials(harbor.collect_trials(trials))
+    records = archive.save_trials(parallel.collect_trials(trials))
 
-    return [(read_negotiation(archive, record), record["id"]) for record in records]
+    return [read_negotiation(archive, record) for record in records]
 
+
+# Ray worker
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_negotiation(
@@ -64,6 +68,8 @@ def run_negotiation(
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
+
+# Harbor task and prompt
 
 def build_negotiation(
     root: Path, snapshot: bytes,
@@ -98,6 +104,9 @@ expected benefit and first experiment so the optimizer can use it on its own.
     harbor.write_file_verifier(root, output=OUTPUT)
 
 
-def read_negotiation(archive: Archive, metadata: TrialMetadata) -> str:
+# Output interpretation
+
+def read_negotiation(archive: Archive, metadata: TrialMetadata) -> Strategy:
     """Require a verified, nonblank strategy.md."""
-    return harbor.read_verified_file(archive.load_trial(metadata["id"]), metadata, OUTPUT)
+    text = harbor.read_verified_file(archive.load_trial(metadata["id"]), metadata, OUTPUT)
+    return Strategy(text, metadata["id"])

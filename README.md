@@ -157,7 +157,7 @@ The distiller reconciles findings, removes obsolete advice and writes concise gu
 
 ## Read the implementation
 
-Start with [search](src/adrevo/search.py) for tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. The driver reads the YAML templates and allocates an Adrevo trial ID before each submission. `race()` returns a summary. `search()` chooses the transition and records that summary before distillation. `Archive.promote()` adopts the winning trial by ID and publishes it if it sets a global best.
+Start with [search](src/adrevo/search.py) for tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. Each `Strategy` pairs its text with the planning trial ID. The driver reads the YAML templates and allocates an Adrevo trial ID before each submission. `race()` returns a summary. `search()` chooses the transition and records that summary before distillation. `Archive.promote()` adopts the winning trial by ID and publishes it if it sets a global best.
 
 Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adrevo/proposal.py) for one trial. Each worker builds the Harbor task directly in its temporary directory. [Packaging](src/adrevo/tarball.py) preserves that layout in a single `.tar.gz` and rewrites the job paths for replay.
 
@@ -168,11 +168,11 @@ Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adre
 | `metadata.json` | `metadata.json` with provenance and rewards |
 | `jobs/` | Original Harbor output under `jobs/` |
 
-Each Ray worker returns two references, one for the trial tarball and one for its metadata. Planning and distillation run to completion with `harbor.execute()`. Only optimizers use `harbor.execute_race_trial()`. The driver watches their metadata for a winning score or deadline, then signals cancellation. Running optimizers send Harbor SIGINT and wait for teardown. Verified results that arrive during shutdown still compete.
+Each Ray worker returns two references, one for the trial tarball and one for its metadata. Planning and distillation run to completion with `harbor.execute()`. Only optimizers use `harbor.execute_race_trial()`. The driver watches their metadata for a winning score or deadline, then signals cancellation. Running optimizers send Harbor SIGINT and wait for teardown. Verified results that arrive during shutdown still compete. After collection, `select_winner()` chooses the highest valid score, breaking ties by submission order.
 
-All five tasks use `archive.save_trials(harbor.collect_trials(trials))`. Harbor retrieves the results in submission order. The archive writes each tarball unchanged, registers its metadata in `trial_history` and appends the batch to `trials.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
+All five tasks use `archive.save_trials(parallel.collect_trials(trials))`. The [parallel module](src/adrevo/parallel.py) coordinates cancellation and retrieves Ray results in submission order. The archive writes each tarball unchanged, registers its metadata in `trial_history` and appends the batch to `trials.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial task, active task and global best as standalone `.tar.gz` snapshots. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/tarball.py) once per change. Planners and optimizers receive the same snapshot, including the current `AGENTS.md`. Only the distiller receives a history tarball. It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the trial archives.
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by trial ID. The driver [builds the active snapshot](src/adrevo/snapshot.py) once per change. Planners and optimizers receive the same snapshot, including the current `AGENTS.md`. Only the distiller receives a history tarball. It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the trial archives.
 
 With Ray initialized, call the Python entry point using your project configuration.
 
@@ -189,41 +189,7 @@ if archive.best_id is not None:
     print(archive.best_score, archive.trial_path(archive.best_id))
 ```
 
-`archive.best` contains the same runnable task snapshot as `best.tar.gz`. Its `metadata.json` records the winning Adrevo ID in `source_trial_id` alongside the score. Use `archive.load_trial(archive.best_id)` to retrieve the full winning trial with logs and artifacts.
-
-## Benchmarks
-
-Results use benchmark suites adapted from [skydiscover](https://github.com/skydiscover-ai/skydiscover). The OpenEvolve, GEPA, ShinkaEvolve, and AdaEvolve comparison rows are reported from the [AdaEvolve paper](https://arxiv.org/abs/2602.20133) with a GPT-5 backbone.
-These historical Adrevo results used the earlier `config_cerebras.py` configurations and predate tiered Harbor search.
-
-### Mathematical optimization
-
-| Strategy | Circle Packing ↑ | Circle Packing (Rect) ↑ | Heilbronn (Convex) ↑ | Heilbronn (Triangles) ↑ | MinMax Distance ↑ | Signal Processing ↑ |
-|----------|-----------------:|------------------------:|---------------------:|------------------------:|------------------:|--------------------:|
-| Human / SOTA | 2.634 | 2.364 | 0.0306 | 0.0360 | 0.2399 | – |
-| AlphaEvolve | 2.635 | **2.3658** | 0.0309 | **0.0365** | 0.2398 | – |
-| OpenEvolve | 2.541 | 2.276 | 0.027 | 0.028 | 0.2243 | 0.622 |
-| GEPA | 2.628 | 2.354 | 0.027 | 0.032 | 0.2392 | 0.705 |
-| ShinkaEvolve | 2.541 | 2.358 | 0.026 | 0.034 | 0.2398 | 0.533 |
-| AdaEvolve | 2.63598308 | 2.361 | 0.029 | 0.036 | **0.2404** | 0.718 |
-| **adrevo** | **2.63598308499572** | 2.3621 | **0.03092** | **0.0365** | 0.2401 | **0.956** |
-| Cost (adrevo) | $1.27 | $1.81 | $3.16 | $4.61 | $1.62 | $2.61 |
-
-adrevo beats SOTA on 3/5 mathematical-optimization benchmarks.
-
-### ADRS
-
-| Strategy | Cloudcast ↓ | EPLB ↑ | Prism ↑ | LLM-SQL ↑ | TXN ↑ |
-|----------|------------:|-------:|--------:|----------:|------:|
-| Human / SOTA | 626.2 | 0.1265 | 21.89 | 0.692 | 2,725 |
-| OpenEvolve | 729.8 | 0.1272 | 26.23 | 0.716 | 4,329 |
-| GEPA | 645.7 | 0.1445 | 26.23 | 0.713 | 3,984 |
-| Shinka | 812.7 | 0.1272 | 26.26 | 0.713 | 4,329 |
-| AdaEvolve | 640.5 | 0.1453 | **26.37** | 0.775 | **4,348** |
-| **adrevo** | **618.07** | **0.1516** | 25.26 | **0.9893** | 4,273.50 |
-| Cost (adrevo) | $3.20 | $1.99 | $0.22 | $1.11 | $1.46 |
-
-adrevo beats SOTA on 3/5 ADRS benchmarks.
+When `archive.best_id` is set, read the runnable snapshot with `(archive.root / "best.tar.gz").read_bytes()`. Its `metadata.json` records the winning Adrevo ID in `source_trial_id` alongside the score. Use `archive.load_trial(archive.best_id)` to retrieve the full winning trial with logs and artifacts.
 
 ## Related Work
 

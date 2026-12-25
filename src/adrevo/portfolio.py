@@ -11,15 +11,17 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, tarball
+from adrevo import harbor, parallel, tarball
 from adrevo.archive import Archive
 from adrevo.config import Tier
-from adrevo.records import TrialMetadata
+from adrevo.records import Strategy, TrialMetadata
 
 OUTPUT = "strategies.json"
 
 
-def portfolio(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
+# Driver orchestration
+
+def portfolio(archive: Archive, tier: Tier) -> list[Strategy]:
     """Keep the shared generator ID for every strategy in this race."""
     slots = worker_specs(tier)
     template = archive.config.strategy_generator_yaml
@@ -32,10 +34,9 @@ def portfolio(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
         timeout_sec=archive.config.coordination_seconds,
         workers=slots,
     )
-    [record] = archive.save_trials(harbor.collect_trials([trial]))
+    [record] = archive.save_trials(parallel.collect_trials([trial]))
 
-    strategies = read_portfolio(archive, record, len(slots))
-    return [(strategy, record["id"]) for strategy in strategies]
+    return read_portfolio(archive, record, len(slots))
 
 
 def worker_specs(tier: Tier) -> list[dict]:
@@ -56,6 +57,8 @@ def worker_specs(tier: Tier) -> list[dict]:
     return slots
 
 
+# Ray worker
+
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_portfolio(
     snapshot: bytes,
@@ -73,6 +76,8 @@ def run_portfolio(
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
+
+# Harbor task and prompt
 
 def build_portfolio(
     root: Path, snapshot: bytes,
@@ -107,7 +112,9 @@ one per worker in slot order. Omit Markdown fences and additional prose.
     harbor.write_file_verifier(root, output=OUTPUT)
 
 
-def read_portfolio(archive: Archive, metadata: TrialMetadata, count: int) -> list[str]:
+# Output interpretation
+
+def read_portfolio(archive: Archive, metadata: TrialMetadata, count: int) -> list[Strategy]:
     """Reject malformed portfolios before assigning any strategies."""
     text = harbor.read_verified_file(archive.load_trial(metadata["id"]), metadata, OUTPUT)
     strategies = json.loads(text)
@@ -117,4 +124,4 @@ def read_portfolio(archive: Archive, metadata: TrialMetadata, count: int) -> lis
         or any(not isinstance(s, str) or not s.strip() for s in strategies)
     ):
         raise ValueError(f"Expected {count} strategy strings in {metadata['id']}")
-    return strategies
+    return [Strategy(text, metadata["id"]) for text in strategies]

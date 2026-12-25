@@ -1,9 +1,18 @@
-"""JSON records shared by the driver, Ray workers and archived Harbor trials."""
+"""Planning strategies and JSON records for races and archived Harbor trials."""
 
+from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
 
 TrialKind = Literal["propose", "negotiate", "portfolio", "optimize", "distill"]
+
+
+@dataclass(frozen=True)
+class Strategy:
+    """An optimizer's instructions and the planning trial that produced them."""
+
+    text: str  # One worker's proposal, revision or portfolio entry.
+    trial_id: str  # Shared across workers when one portfolio supplies all strategies.
 
 
 class TrialMetadata(TypedDict):

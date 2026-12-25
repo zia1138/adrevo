@@ -10,13 +10,15 @@ from typing import Literal
 
 import ray
 
-from adrevo import harbor, tarball
+from adrevo import harbor, parallel, snapshot, tarball
 from adrevo.archive import Archive
 from adrevo.race import improves
 from adrevo.records import TrialMetadata
 
 OUTPUT = "AGENTS.md"
 
+
+# Driver orchestration
 
 def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     """Consolidate the latest race or all completed races before any restart."""
@@ -31,7 +33,7 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
         agent=harbor.load_agent(template), metadata=metadata,
         timeout_sec=archive.config.distillation_seconds,
     )
-    [record] = archive.save_trials(harbor.collect_trials([trial]))
+    [record] = archive.save_trials(parallel.collect_trials([trial]))
     archive.replace_knowledge(record["id"])
 
 
@@ -49,7 +51,7 @@ def build_distillation_history(archive: Archive, races: set[int]) -> bytes:
             folder.mkdir()
             if directory := record.get("harbor_trial_dir"):
                 workspace = Path(directory) / "artifacts/app"
-                tarball.extract_knowledge(archive.trial_path(trial_id), workspace, folder)
+                snapshot.extract_knowledge(archive.trial_path(trial_id), workspace, folder)
             # Even an interrupted trial with no collected files has a known
             # assignment and status. Never write back to the original trial.
             append_verified_outcome(folder, record)
@@ -104,6 +106,8 @@ def append_verified_outcome(folder: Path, record: TrialMetadata) -> None:
     notebook.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# Ray worker
+
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distillation(
     snapshot: bytes, history: bytes,
@@ -116,6 +120,8 @@ def run_distillation(
         harbor.execute(root, metadata)
         return tarball.package_trial(root, metadata), metadata
 
+
+# Harbor task and prompt
 
 def build_distillation(
     root: Path, snapshot: bytes, history: bytes,

@@ -5,9 +5,10 @@ from adrevo.config import Tier
 from adrevo.negotiation import negotiate
 from adrevo.portfolio import portfolio
 from adrevo.proposal import propose
+from adrevo.records import Strategy
 
 
-def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
+def coordinate(archive: Archive, tier: Tier) -> list[Strategy]:
     """Plan from the incumbent workspace, including its accumulated knowledge."""
     config = archive.config
     if config.coordination == "centralized":
@@ -25,6 +26,6 @@ def coordinate(archive: Archive, tier: Tier) -> list[tuple[str, str]]:
         # In peer mode, expose overlap before workers spend time implementing
         # the same idea. Freeze the proposals so every peer revises against
         # the same information, regardless of which one finishes first.
-        snapshot = [text for text, _ in proposals]
+        snapshot = [strategy.text for strategy in proposals]
         proposals = negotiate(archive, tier, round_no, snapshot)
     return proposals

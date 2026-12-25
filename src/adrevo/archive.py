@@ -19,7 +19,7 @@ from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from adrevo import tarball
+from adrevo import snapshot, tarball
 from adrevo.config import AdrevoConfig, Tier
 from adrevo.records import RaceSummary, TrialKind, TrialMetadata
 
@@ -46,7 +46,8 @@ class Archive:
         if winner_id is not None:
             rewards = archive.trial_history[winner_id].get("rewards")
 
-    The starter, incumbent and global best are standalone task snapshots.
+    The driver keeps the starter and incumbent snapshots in memory. The
+    global best lives on disk in best.tar.gz and best_id identifies its trial.
     Complete trials, including distillations, stay in trials/ on disk.
     """
 
@@ -63,7 +64,6 @@ class Archive:
         # Each worker receives one ready-to-use benchmark snapshot.
         self.initial = self.save_initial(config.base_task)  # Immutable starter task.
         self.incumbent = self.initial  # Active task, even before the first valid score.
-        self.best: bytes | None = None  # Exact snapshot published as best.tar.gz.
 
         # Keys into trial_history for the active trials.
         self.incumbent_id: str | None = None  # Parent for the next race.
@@ -83,8 +83,8 @@ class Archive:
         """Restore starter code with the latest knowledge, leaving the best untouched."""
         with TemporaryDirectory() as directory:
             knowledge = Path(directory)
-            tarball.extract_knowledge(self.incumbent, Path("environment/app"), knowledge)
-            self.incumbent = tarball.with_knowledge(self.initial, knowledge)
+            snapshot.extract_knowledge(self.incumbent, Path("environment/app"), knowledge)
+            self.incumbent = snapshot.with_knowledge(self.initial, knowledge)
         # No optimization trial has scored this fresh starting point yet.
         self.incumbent_id = None
 
@@ -106,7 +106,7 @@ class Archive:
             index = output / "AGENTS.md"
             if not index.is_file() or not index.read_text().strip():
                 raise ValueError(f"Missing or blank AGENTS.md in {trial_id}")
-            self.incumbent = tarball.with_knowledge(self.incumbent, output)
+            self.incumbent = snapshot.with_knowledge(self.incumbent, output)
         self.race_history[-1]["distillation_id"] = trial_id
 
     def promote(self, trial_id: str) -> None:
@@ -116,13 +116,12 @@ class Archive:
         if score is None:
             raise ValueError(f"Cannot promote unscored trial {trial_id}")
 
-        self.incumbent = tarball.winning_snapshot(self.incumbent, self.load_trial(trial_id), winner)
+        self.incumbent = snapshot.winning_snapshot(self.incumbent, self.load_trial(trial_id), winner)
         self.incumbent_id = trial_id
         best_score = self.best_score
         if best_score is None or score > best_score:
-            self.best = self.incumbent
+            write_bytes(self.root / "best.tar.gz", self.incumbent)
             self.best_id = trial_id
-            write_bytes(self.root / "best.tar.gz", self.best)
 
     def create_metadata(
         self, kind: TrialKind, template: Path, tier: Tier | None = None,
@@ -210,6 +209,6 @@ class Archive:
     def save_initial(self, base_task: Path) -> bytes:
         """Freeze the starter task once. Only the driver needs the project files."""
         destination = self.root / "initial.tar.gz"
-        data = tarball.initial_snapshot(base_task)
+        data = snapshot.initial_snapshot(base_task)
         write_bytes(destination, data)
         return data

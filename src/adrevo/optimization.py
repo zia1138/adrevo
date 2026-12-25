@@ -3,6 +3,7 @@
 The original Dockerfile installs environment/app/ at /app. The worker starts
 from a task snapshot that already includes any distilled AGENTS.md. The
 prompt includes the assigned strategy and any verified starting score.
+The race driver in race.py submits workers and selects the winner.
 
 Harbor collects /app and runs the original verifier. Only a nonempty
 workspace with a passing validity metric and finite score can seed a race.
@@ -12,13 +13,15 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, tarball
+from adrevo import harbor, parallel, snapshot, tarball
 from adrevo.records import TrialMetadata
 
 
+# Ray worker
+
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_optimization(
-    snapshot: bytes,
+    incumbent: bytes,
     *,
     settings: dict,
     metadata: TrialMetadata,
@@ -31,22 +34,26 @@ def run_optimization(
     with harbor.temp_dir(prefix="adrevo-optimize-") as root:
         # Every worker sees the same code and guidance but its own strategy.
         build_optimization(
-            root, snapshot,
+            root, incumbent,
             strategy=strategy, parent_score=metadata.get("parent_score"),
         )
 
         # Harbor lets the agent experiment locally, then runs the task's
         # verifier to judge the final submission on the common objective.
         harbor.write_optimization_job(root, settings)
-        harbor.execute_race_trial(root, metadata, stop)
+        harbor.execute_race_trial(
+            root, metadata, stop_requested=lambda: parallel.cancellation_requested(stop),
+        )
 
         # Preserve unsuccessful trials too, so later planners can learn from them.
         metadata["score"] = read_optimization(metadata)
         return tarball.package_trial(root, metadata), metadata
 
 
+# Harbor task and prompt
+
 def build_optimization(
-    root: Path, snapshot: bytes, *,
+    root: Path, incumbent: bytes, *,
     strategy: str, parent_score: float | None,
 ) -> None:
     """Build the scored task. The Dockerfile installs environment/app/ at /app.
@@ -60,7 +67,7 @@ def build_optimization(
         tests/               original trusted verifier
         solution/            original reference solution, when present
     """
-    tarball.extract_task(snapshot, root)
+    snapshot.extract_task(incumbent, root)
     # The source instruction is for standalone Harbor runs. Give this worker
     # one role and let the workspace define the project-specific procedures.
     target = (
@@ -92,6 +99,8 @@ limitations and promising next steps. Distinguish observations from hypotheses
 and keep the guide concise.
 """)
 
+
+# Output interpretation
 
 def read_optimization(metadata: TrialMetadata) -> float | None:
     """Rank a collected workspace only when the verifier reports valid=1."""
