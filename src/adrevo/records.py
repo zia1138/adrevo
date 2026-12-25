@@ -1,40 +1,39 @@
-"""Planning strategies and JSON records for races and archived Harbor trials."""
+"""Planning strategies and JSON records for races and archived Harbor jobs."""
 
-from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
 
-TrialKind = Literal["propose", "negotiate", "portfolio", "optimize", "distill"]
+JobKind = Literal["planner", "optimizer", "distiller"]
 
 
-@dataclass(frozen=True)
-class Strategy:
-    """An optimizer's instructions and the planning trial that produced them."""
+class JobMetadata(TypedDict):
+    """Follow a single job from the driver to the Ray worker and back.
 
-    text: str  # One worker's proposal, revision or portfolio entry.
-    trial_id: str  # Shared across workers when one portfolio supplies all strategies.
+    Archive.create_metadata() assigns the Adrevo ID and input provenance.
+    On the worker, harbor.execute() or harbor.execute_race_job() mutates the
+    record as Harbor writes jobs/<job>/<trial>/ beneath the task root.
+    The directory names locate files. The trial's result.json supplies its UUID.
 
-
-class TrialMetadata(TypedDict):
-    """One Harbor invocation, stored in adrevo_metadata.json and trials.jsonl."""
+    The worker embeds the completed record in adrevo_metadata.json and returns
+    a separate copy so the driver can inspect scores without opening the tarball.
+    Archive.save_jobs() writes these records to the driver's jobs.jsonl.
+    """
 
     # Assigned by the driver before submission.
-    id: str  # Adrevo trial ID, e.g. 000002-optimize.
-    kind: TrialKind  # Operation this worker performs, such as propose or optimize.
+    id: str  # Adrevo job ID, e.g. 000002-optimizer.
+    kind: JobKind  # Operation this worker performs, planner, optimizer or distiller.
     job_yaml_name: str  # Filename of the reusable Harbor job YAML.
-    coordination: str  # Run-wide planning mode (independent, peer or centralized).
-    worker_id: int  # Zero-based slot within the batch.
-    round_number: int | None  # Zero-based negotiation round, otherwise None.
+    worker_id: NotRequired[int]  # Optimizer slot and matching output/<slot>.md.
     score: float | None  # Metric used for ranking. None unless optimization passed.
 
-    # Race trials share a starting point. Distillation spans multiple races.
+    # Race jobs share a starting point. Distillation spans multiple races.
     race: NotRequired[int]  # One-based race number, matching RaceSummary.number.
     tier: NotRequired[str]  # Name of the worker group selected for this race.
-    parent_id: NotRequired[str | None]  # Incumbent's Adrevo trial ID, or None on a fresh start.
+    parent_id: NotRequired[str | None]  # Incumbent's Adrevo job ID, or None on a fresh start.
     parent_score: NotRequired[float | None]  # Score to beat, or None without a scored parent.
-    strategy_id: NotRequired[str]  # Optimizer only. ID of the trial that supplied its strategy.
+    planner_id: NotRequired[str]  # Optimizer only. ID of the job that supplied its strategy.
     strategy: NotRequired[str]  # Assigned hypothesis, even if the optimizer changed course.
-    races: NotRequired[list[int]]  # Distiller only. Race numbers included in its history.
+    races: NotRequired[list[int]]  # Planner or distiller. Races included in /app/history/.
 
     # Populated during execution. Early failures can leave fields absent.
     elapsed_sec: NotRequired[float]  # Harbor runtime including teardown, in seconds.
@@ -43,14 +42,17 @@ class TrialMetadata(TypedDict):
     status: NotRequired[str]  # Execution outcome. "verified" can include a rejected solution.
     error: NotRequired[str]  # Exception message when status is "worker_error".
 
-    # Nullable Harbor result fields are None when unavailable.
-    harbor_trial_id: NotRequired[str | None]  # Harbor's UUID, distinct from Adrevo's id.
-    harbor_trial_dir: NotRequired[str | None]  # Folder containing result.json in the tarball.
+    # Paths are relative to the archived job. Output paths can be missing on interruption.
+    task_environment: str  # Input directory relative to the job root, normally environment/.
+    trial_artifacts: str | None  # jobs/<job>/<trial>/artifacts if found beside result.json.
+    harbor_job_dir: NotRequired[str | None]  # Native jobs/<job> directory within this archive.
+    harbor_trial_id: NotRequired[str | None]  # UUID from the trial's result.json field id.
+    harbor_trial_dir: NotRequired[str | None]  # jobs/<job>/<trial>, the parent of result.json.
     agent: NotRequired[str | None]  # Agent harness name reported by Harbor.
     model: NotRequired[str | None]  # Model name reported by the harness.
     cost_usd: NotRequired[float | None]  # Harbor's total token cost in US dollars.
     rewards: NotRequired[dict[str, float] | None]  # Finite verifier metrics before scoring.
-    workspace_valid: NotRequired[bool]  # Collected /app contains at least one regular file.
+    app_artifacts_valid: NotRequired[bool]  # Collected /app contains at least one regular file.
 
 
 class RaceSummary(TypedDict):
@@ -58,8 +60,10 @@ class RaceSummary(TypedDict):
 
     number: int  # One-based across all tiers and restarts.
     tier: str  # Name of the tier that ran this race.
+    planner_id: str  # Trial that proposed every strategy in this race.
+    optimizer_ids: list[str]  # Resulting jobs in worker order, including unsuccessful ones.
     incumbent_score: float | None  # Starting score, or None before the first win or after restart.
-    winner: str | None  # Highest-scoring trial's Adrevo ID, or None if no trial qualified.
+    winner: str | None  # Highest-scoring job's Adrevo ID, or None if no job qualified.
     score: float | None  # Winner's score, even if below the incumbent. None without a winner.
     improved: bool  # Winner established the first score or strictly beat the incumbent.
     stop_reason: str  # Monitoring ended with all_finished, deadline, first_win or grace.
@@ -75,5 +79,5 @@ class RaceSummary(TypedDict):
     stagnation_step: NotRequired[int]  # One-based position in the tier's on_stagnation sequence.
     # Destination tier, distillation scope and whether to restore starter code.
     transition: NotRequired[dict[str, str | bool]]
-    # Adrevo ID of the distillation trial that installed AGENTS.md after this race.
+    # Adrevo ID of the distillation job that installed AGENTS.md after this race.
     distillation_id: NotRequired[str]

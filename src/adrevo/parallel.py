@@ -1,6 +1,6 @@
 """Coordinate cancellation and collect Ray results in submission order.
 
-Each worker returns two references, one for the trial tarball and one for
+Each worker returns two references, one for the job tarball and one for
 metadata. The driver can inspect scores before fetching large artifacts.
 """
 
@@ -9,7 +9,7 @@ from contextlib import suppress
 
 import ray
 
-from adrevo.records import TrialMetadata
+from adrevo.records import JobMetadata
 
 
 @ray.remote(num_cpus=0)
@@ -36,27 +36,27 @@ def cancellation_requested(stop) -> bool:
     return ray.get(stop.is_set.remote())
 
 
-def cancel_and_collect(trials: list) -> Iterator[tuple[bytes, TrialMetadata]]:
+def cancel_and_collect(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
     """Stop outstanding workers and recover finished peers during exceptional shutdown."""
-    for _, metadata_ref in trials:
+    for _, metadata_ref in jobs:
         with suppress(ray.exceptions.RayError):
             ray.cancel(metadata_ref, force=False)
 
     # Wait for each worker's cleanup. A cancelled task has no return value.
-    for data_ref, metadata_ref in trials:
+    for data_ref, metadata_ref in jobs:
         with suppress(ray.exceptions.RayError):
             yield ray.get(data_ref), ray.get(metadata_ref)
 
 
-def collect_trials(trials: list) -> Iterator[tuple[bytes, TrialMetadata]]:
-    """Stream submitted trials in worker order. Report failures after saving peers."""
+def collect_jobs(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
+    """Stream submitted jobs in worker order. Report failures after saving peers."""
     errors = []
-    for index, (data_ref, metadata_ref) in enumerate(trials):
+    for index, (data_ref, metadata_ref) in enumerate(jobs):
         try:
             metadata = ray.get(metadata_ref)
             data = ray.get(data_ref)
         except KeyboardInterrupt:
-            yield from cancel_and_collect(trials[index:])
+            yield from cancel_and_collect(jobs[index:])
             raise
         except ray.exceptions.RayError as exc:
             errors.append(exc)

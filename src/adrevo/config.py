@@ -39,7 +39,7 @@ class Tier:
     # Repeat the final step until progress or a tier change resets the sequence.
     on_stagnation: tuple[Transition, ...]
 
-    race_seconds: float = 3600  # Optimization time budget after coordination.
+    race_seconds: float = 3600  # Optimization time budget after planning.
     grace_seconds: float = 300  # Extra time after a win, capped by the race deadline.
     # On the first improvement, request a stop immediately (first_win), allow
     # up to grace_seconds (grace), or keep the original deadline (finish).
@@ -61,22 +61,11 @@ class AdrevoConfig:
     the tuple has no effect on which jobs run.
     """
 
-    base_task: Path  # Harbor task root with starter files in environment/app/.
-    archive: Path  # New directory on the driver for trial bundles and search state.
+    task: Path  # Shared Harbor task with starter files in environment/app/.
+    planner_job_yaml_path: Path  # One portfolio of strategies per race.
+    distiller_job_yaml_path: Path  # Consolidate optimizer notes on selected transitions.
+    archive: Path  # New directory on the driver for job bundles and search state.
 
     start_tier: str  # Name of the tier that runs the first race.
-    tiers: tuple[Tier, ...]  # All worker groups and their transition rules.
-    distiller_job_yaml_path: Path  # Harbor job that turns race history into AGENTS.md.
-    distillation_seconds: float = 900  # Agent time limit per distillation trial.
-    # Total race budget across all tiers and restarts. A race can run many trials.
-    max_races: int = 100
-
-    # All tiers use one policy. Independent workers propose their own strategies,
-    # peers then revise proposals together, and a centralized agent plans all slots.
-    coordination: Literal["independent", "peer", "centralized"] = "peer"
-    # Peer revision rounds after initial proposals. Skipped for a single worker.
-    coordination_rounds: int = 2
-    # Agent time limit for each planning trial, separate from race_seconds.
-    coordination_seconds: float = 120
-    # Harbor job that proposes one strategy per worker. Required in centralized mode.
-    strategy_generator_job_yaml_path: Path | None = None
+    tiers: tuple[Tier, ...]  # Optimizer groups and their transition rules.
+    max_races: int = 100  # Total races across all tiers and restarts.

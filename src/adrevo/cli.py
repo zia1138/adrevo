@@ -50,32 +50,25 @@ def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
             for a in tier.assignments
         )
         tiers.append(replace(tier, assignments=assignments))
-    generator = config.strategy_generator_job_yaml_path
     return replace(
         config,
-        base_task=absolute(config.base_task),
+        task=absolute(config.task),
         archive=absolute(config.archive),
         tiers=tuple(tiers),
         distiller_job_yaml_path=absolute(config.distiller_job_yaml_path),
-        strategy_generator_job_yaml_path=absolute(generator) if generator else None,
+        planner_job_yaml_path=absolute(config.planner_job_yaml_path),
     )
 
 
 def validate_search(config: AdrevoConfig) -> None:
-    """Catch configuration mistakes before dispatching paid Harbor trials."""
-    if not math.isfinite(config.distillation_seconds) or config.distillation_seconds <= 0:
-        raise ValueError("Distillation timeout must be finite and positive")
-    if not config.tiers or config.coordination not in ("independent", "peer", "centralized"):
-        raise ValueError("Choose at least one tier and a supported coordination mode")
-    for name in ("max_races", "coordination_rounds"):
-        value = getattr(config, name)
-        if type(value) is not int or value < 0:
-            raise ValueError(f"{name} must be a nonnegative integer")
-    if not math.isfinite(config.coordination_seconds) or config.coordination_seconds <= 0:
-        raise ValueError("Coordination timeout must be finite and positive")
-    harbor.validate_base_task(config.base_task)
+    """Catch configuration mistakes before dispatching paid Harbor jobs."""
+    if not config.tiers:
+        raise ValueError("Choose at least one tier")
+    if type(config.max_races) is not int or config.max_races < 0:
+        raise ValueError("max_races must be a nonnegative integer")
+    harbor.validate_task(config.task)
     for folder in ("environment", "tests", "solution"):
-        if config.archive.is_relative_to(config.base_task / folder):
+        if config.archive.is_relative_to(config.task / folder):
             raise ValueError(f"The archive must be outside the task's {folder} directory")
 
     names = {tier.name for tier in config.tiers}
@@ -84,14 +77,8 @@ def validate_search(config: AdrevoConfig) -> None:
     if config.start_tier not in names:
         raise ValueError(f"Unknown start tier: {config.start_tier}")
 
-    # The same YAML can fill many slots across tiers. Validate each file
-    # once, including the distiller even if only the first tier is configured.
-    optimization_paths: set[Path] = set()
-    auxiliary_paths = {config.distiller_job_yaml_path}
-    if config.coordination == "centralized":
-        if config.strategy_generator_job_yaml_path is None:
-            raise ValueError("Centralized coordination requires strategy_generator_job_yaml_path")
-        auxiliary_paths.add(config.strategy_generator_job_yaml_path)
+    # A project can use the same job for all three roles.
+    job_paths = {config.planner_job_yaml_path, config.distiller_job_yaml_path}
     for tier in config.tiers:
         if not tier.name or Path(tier.name).name != tier.name or not tier.assignments:
             raise ValueError("Each tier needs a simple name and at least one assignment")
@@ -111,10 +98,10 @@ def validate_search(config: AdrevoConfig) -> None:
             raise ValueError(f"Invalid deadline or grace period for {tier.name}")
         if any(type(a.copies) is not int or a.copies < 1 for a in tier.assignments):
             raise ValueError(f"{tier.name} needs positive integer copy counts")
-        optimization_paths.update(a.job_yaml_path for a in tier.assignments)
+        job_paths.update(a.job_yaml_path for a in tier.assignments)
 
-    for job_yaml_path in optimization_paths | auxiliary_paths:
-        harbor.validate_job(job_yaml_path, optimization=job_yaml_path in optimization_paths)
+    for job_yaml_path in job_paths:
+        harbor.validate_job(job_yaml_path)
 
 
 def _load_project_config(
@@ -186,7 +173,6 @@ def run(
         None, "--max-races", "--races", min=0,
         help="Total race budget across all tiers.",
     ),
-    coordination: str | None = typer.Option(None, help="independent, peer or centralized"),
     results_dir: Path | None = typer.Option(
         None, help="Base directory for results, grouped by task name."
     ),
@@ -206,8 +192,6 @@ def run(
     settings = _load_project_config(task_dir, config, non_interactive)
     if races is not None:
         settings.max_races = races
-    if coordination is not None:
-        settings.coordination = coordination
 
     if ray_ip and ray_address:
         raise typer.BadParameter("Choose either --ray-address or --ray-ip.")

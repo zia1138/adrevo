@@ -14,7 +14,9 @@ def get_adrevo_config() -> AdrevoConfig:
     codex = root / "job-codex.yaml"
     claude = root / "job-claude.yaml"
     return AdrevoConfig(
-        base_task=root,
+        task=root,
+        planner_job_yaml_path=longer,
+        distiller_job_yaml_path=longer,
         archive=Path.cwd() / datetime.now().strftime("results_%Y%m%d_%H%M%S") / root.name,
         start_tier="explore",
         tiers=(
@@ -52,8 +54,5 @@ def get_adrevo_config() -> AdrevoConfig:
                 ),
             ),
         ),
-        distiller_job_yaml_path=longer,
-        strategy_generator_job_yaml_path=longer,
-        coordination="peer",
         max_races=10,
     )

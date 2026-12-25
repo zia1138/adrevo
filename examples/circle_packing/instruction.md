@@ -21,4 +21,5 @@ Maintain /app/AGENTS.md as you work. Preserve the project definition, including
 constraints, evaluation steps, stopping criterion and submission requirements.
 Update the research notes with measured results, unsuccessful approaches,
 limitations and promising next steps. Distinguish observations from hypotheses
-and keep the guide concise.
+and keep the guide concise. Leave PLANNER.md and DISTILLER.md unchanged.
+The history/ and output/ directories are reserved for Adrevo.

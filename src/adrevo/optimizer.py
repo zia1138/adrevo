@@ -6,59 +6,64 @@ prompt includes the assigned strategy and any verified starting score.
 The race driver in race.py submits workers and selects the winner.
 
 Harbor collects /app and runs the original verifier. Only a nonempty
-workspace with a passing validity metric and finite score can seed a race.
+application with a passing validity metric and finite score can seed a race.
 """
 
 from pathlib import Path
 
 import ray
 
-from adrevo import harbor, parallel, snapshot
-from adrevo.records import TrialMetadata
+from adrevo import files, harbor, parallel
+from adrevo.records import JobMetadata
 
 
 # Ray worker
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
-def run_optimization(
+def run_optimizer(
     incumbent: bytes,
     *,
     job_yaml: bytes,
-    metadata: TrialMetadata,
+    metadata: JobMetadata,
     strategy: str,
     stop,
-) -> tuple[bytes, TrialMetadata]:
-    """Only a verified implementation with a collected workspace can seed a race."""
+) -> tuple[bytes, JobMetadata]:
+    """Only a verified implementation with a collected application can seed a race."""
     # Retain the assigned text even if the worker stops before writing a notebook.
     metadata["strategy"] = strategy
     with harbor.temp_dir(prefix="adrevo-optimize-") as root:
         # Every worker sees the same code and guidance but its own strategy.
-        build_optimization(
-            root, incumbent,
+        build_optimizer(
+            root, incumbent, job_yaml,
             strategy=strategy, parent_score=metadata.get("parent_score"),
         )
 
-        # Harbor lets the agent experiment locally, then runs the task's
-        # verifier to judge the final submission on the common objective.
-        harbor.write_optimization_job(root, job_yaml)
-        harbor.execute_race_trial(
+        # Harbor writes root/jobs/<job>/<trial>/. execute_race_job updates
+        # metadata in place with the paths, trial UUID, rewards and artifact
+        # check, including any verified result that survived cancellation.
+        harbor.execute_race_job(
             root, metadata, stop_requested=lambda: parallel.cancellation_requested(stop),
         )
 
-        # Preserve unsuccessful trials too, so later planners can learn from them.
-        metadata["score"] = read_optimization(metadata)
-        return harbor.package_trial(root, metadata), metadata
+        # Score the returned evidence before package_job writes metadata to
+        # disk. Preserve unsuccessful jobs too, so later planners can learn.
+        metadata["score"] = read_optimizer(metadata)
+        return harbor.package_job(root, metadata), metadata
 
 
 # Harbor task and prompt
 
-def build_optimization(
-    root: Path, incumbent: bytes, *,
+def build_optimizer(
+    root: Path, incumbent: bytes, job_yaml: bytes, *,
     strategy: str, parent_score: float | None,
 ) -> None:
     """Build the scored task. The Dockerfile installs environment/app/ at /app.
 
+    Before Harbor, the worker copies the incumbent into an empty root and
+    adds job.yaml and instruction.md. No history or output folder is staged.
+
     Worker root/
+        job.yaml             job selected by this tier for this slot
         instruction.md       optimizer role, strategy and starting score
         task.toml            original benchmark configuration
         environment/
@@ -66,10 +71,14 @@ def build_optimization(
             app/             incumbent code and project guide
         tests/               original trusted verifier
         solution/            original reference solution, when present
+
+    After Harbor, compare environment/app/main.py with the submitted
+    jobs/<job>/<trial>/artifacts/app/main.py. All optimizers retain their
+    own collected files. Only promotion copies them into a new snapshot.
     """
-    # The snapshot supplies shared inputs. This prompt completes the task for
-    # one worker, and run_optimization adds its job.yaml before execution.
-    snapshot.extract_inputs(incumbent, root)
+    # Only the optimizer keeps the original scoring verifier.
+    files.copy(source=incumbent, source_dir=Path("."), destination=root)
+    (root / "job.yaml").write_bytes(job_yaml)
     target = (
         f"The verified starting score is {parent_score}."
         if parent_score is not None else "There is no verified starting score yet."
@@ -96,16 +105,17 @@ Maintain /app/AGENTS.md as you work. Preserve the project definition, including
 constraints, evaluation steps, stopping criterion and submission requirements.
 Update the research notes with measured results, unsuccessful approaches,
 limitations and promising next steps. Distinguish observations from hypotheses
-and keep the guide concise.
+and keep the guide concise. Leave PLANNER.md and DISTILLER.md unchanged.
+The history/ and output/ directories are reserved for Adrevo.
 """)
 
 
 # Output interpretation
 
-def read_optimization(metadata: TrialMetadata) -> float | None:
-    """Rank a collected workspace only when the verifier reports valid=1."""
+def read_optimizer(metadata: JobMetadata) -> float | None:
+    """Rank a collected application only when the verifier reports valid=1."""
     rewards = metadata.get("rewards") or {}
-    if not metadata.get("workspace_valid") or rewards.get("valid") != 1:
+    if not metadata.get("app_artifacts_valid") or rewards.get("valid") != 1:
         return None
     # Harbor result parsing has already discarded nonfinite metrics.
     return rewards.get("reward")

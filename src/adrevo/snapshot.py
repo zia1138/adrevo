@@ -1,100 +1,120 @@
-"""Build input snapshots for future workers.
-
-A snapshot contains task.toml, environment/, tests/ and optional solution/.
-The optimizer adds instruction.md and job.yaml for a specific trial. Promotion
-brings back only the winning /app. The Dockerfile and verifier stay unchanged.
-"""
+"""Build reusable Harbor task inputs. Job records and trial artifacts stay in the archive."""
 
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from adrevo import tarball
+from adrevo import files
+from adrevo.records import JobMetadata
 
 
-# Only these workspace entries may travel independently of the implementation.
-# A future skills directory can be added here without changing the search loop.
+# These files travel independently of the implementation on restart or distillation.
+# A future skills directory can be included here.
 KNOWLEDGE_PATHS = ("AGENTS.md",)
-SNAPSHOT_ENTRIES = ("task.toml", "environment", "tests", "solution")
+ROLE_GUIDES = ("PLANNER.md", "DISTILLER.md")
 
 
-def extract_knowledge(source: Path | bytes, workspace: Path, destination: Path) -> None:
-    """Extract just the knowledge under a workspace prefix in a trial or snapshot.
+def _remove(path: Path) -> None:
+    """Remove a file or directory from a temporary copy of the task."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
-    Read archived trials from disk so historical distillation need not load
-    entire trial bundles into memory. A missing notebook leaves an empty folder.
+
+def clear_job_files(app: Path) -> None:
+    """Keep transient evidence and deliverables out of every reusable snapshot."""
+    _remove(app / "history")
+    _remove(app / "output")
+
+
+def initial_snapshot(task: Path) -> bytes:
+    """Copy the project's reusable inputs into the root of initial.tar.gz.
+
+    The project can also contain config.py, job YAMLs, instruction.md and
+    previous runs. The snapshot keeps only the following paths:
+
+        task.toml
+        environment/Dockerfile
+        environment/app/       starter files, excluding history/ and output/
+        tests/                 original benchmark verifier
+        solution/              when present
+
+    The full environment/ tree is copied, including other Docker build inputs.
+    Cleanup runs on the temporary copy and leaves the project untouched.
     """
-    tarball.extract_tree(source, destination, workspace, entries=KNOWLEDGE_PATHS)
-
-
-def extract_inputs(data: bytes, destination: Path) -> None:
-    """Restore only the task inputs, excluding results and replay settings."""
-    tarball.extract_tree(data, destination, entries=SNAPSHOT_ENTRIES)
-
-
-def winning_snapshot(incumbent: bytes, trial: bytes) -> bytes:
-    """Adopt the winning workspace and retain a usable guide for the next race."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        extract_inputs(incumbent, root)
-        app = root / "environment" / "app"
+        files.copy(
+            source=task,
+            source_dir=Path("."),
+            destination=root,
+            include=("task.toml", "environment", "tests", "solution"),
+        )
+        clear_job_files(root / "environment/app")
+        return files.pack(root)
+
+
+def winning_snapshot(incumbent: bytes, winning_job: Path, metadata: JobMetadata) -> bytes:
+    """Promote the winner's collected app into the next task's environment.
+
+    The first copy restores the incumbent snapshot, including its original
+    Dockerfile and tests. The second copy replaces only environment/app/.
+    For example, the winning implementation moves between these paths:
+
+        Winning job    jobs/<job>/<trial>/artifacts/app/main.py
+        New snapshot   environment/app/main.py
+
+    The winning job's own environment/app/main.py is its starting version.
+    Both versions remain in the archived job.
+    """
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        files.copy(source=incumbent, source_dir=Path("."), destination=root)
+        app = root / "environment/app"
         guide = app / "AGENTS.md"
         previous_guide = guide.read_bytes()
-        # A winner may have deleted implementation files. Never merge the two trees.
+        roles = {name: (app / name).read_bytes() for name in ROLE_GUIDES}
+
+        # Replace the whole app so files deleted by the optimizer stay deleted.
         shutil.rmtree(app)
-        tarball.extract_artifact(trial, "/app", app)
+        files.copy(
+            source=winning_job,
+            source_dir=files.trial_artifacts(metadata) / "app",
+            destination=app,
+        )
+        clear_job_files(app)
         if not any(app.iterdir()):
-            raise ValueError("Winning trial has no collected /app workspace")
-        # A missing notebook does not affect scoring. Restore the previous
-        # project definition only in the snapshot, leaving raw artifacts intact.
-        if guide.is_dir():
-            shutil.rmtree(guide)
+            raise ValueError(f"Missing /app artifacts in {metadata['id']}")
+
+        # Only the optimizer's notebook evolves. Preserve the project-owned
+        # role guides and recover the previous notebook if the winner omitted it.
+        for name, contents in roles.items():
+            _remove(app / name)
+            (app / name).write_bytes(contents)
         if not guide.is_file() or not guide.read_text(errors="ignore").strip():
+            _remove(guide)
             guide.write_bytes(previous_guide)
-        return tarball.pack(root)
-
-
-def replace_knowledge(workspace: Path, source: Path) -> None:
-    """Replace only designated knowledge entries, including intentional deletions."""
-    for name in KNOWLEDGE_PATHS:
-        target = workspace / name
-        if target.is_dir():
-            shutil.rmtree(target)
-        else:
-            target.unlink(missing_ok=True)
-        if (source / name).exists():
-            copy_snapshot(source / name, target)
+        return files.pack(root)
 
 
 def with_knowledge(snapshot: bytes, source: Path) -> bytes:
-    """Update knowledge in the snapshot while preserving its implementation."""
+    """Install source/AGENTS.md at environment/app/AGENTS.md in a new snapshot.
+
+    The snapshot supplies the code and verifier. On restart it contains
+    starter code, while after distillation it contains the current incumbent.
+    Remove old knowledge first so deleted files cannot survive a directory copy.
+    """
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        extract_inputs(snapshot, root)
-        replace_knowledge(root / "environment/app", source)
-        return tarball.pack(root)
-
-
-def copy_snapshot(source: Path, dest: Path) -> None:
-    """Do not follow agent-created links into the host filesystem."""
-    if source.is_symlink():
-        raise ValueError(f"Unexpected snapshot link at {source}")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        def ignore(directory, names):
-            return [name for name in names if (Path(directory) / name).is_symlink()]
-
-        shutil.copytree(source, dest, ignore=ignore)
-    else:
-        shutil.copy2(source, dest)
-
-
-def initial_snapshot(base_task: Path) -> bytes:
-    """Freeze the starter files for this search."""
-    with TemporaryDirectory() as directory:
-        root = Path(directory)
-        for name in SNAPSHOT_ENTRIES:
-            source = base_task / name
-            if source.exists():
-                copy_snapshot(source, root / name)
-        return tarball.pack(root)
+        files.copy(source=snapshot, source_dir=Path("."), destination=root)
+        app = root / "environment/app"
+        for name in KNOWLEDGE_PATHS:
+            _remove(app / name)
+        files.copy(
+            source=source,
+            source_dir=Path("."),
+            destination=app,
+            include=KNOWLEDGE_PATHS,
+        )
+        return files.pack(root)

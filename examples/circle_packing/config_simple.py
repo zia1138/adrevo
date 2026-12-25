@@ -1,4 +1,4 @@
-"""One proposal and one optimization per race using the same Pi model."""
+"""One plan and one optimization per race using the same Pi model."""
 
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +10,9 @@ def get_adrevo_config() -> AdrevoConfig:
     root = Path(__file__).resolve().parent
     job = root / "job.yaml"
     return AdrevoConfig(
-        base_task=root,
+        task=root,
+        planner_job_yaml_path=job,
+        distiller_job_yaml_path=job,
         archive=Path.cwd() / datetime.now().strftime("results_%Y%m%d_%H%M%S") / root.name,
         start_tier="simple",
         tiers=(
@@ -23,7 +25,5 @@ def get_adrevo_config() -> AdrevoConfig:
             ),
         ),
         # Stay in this tier and skip paid distillation on both progress and stalls.
-        distiller_job_yaml_path=job,
-        coordination="independent",
         max_races=50,
     )

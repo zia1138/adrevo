@@ -4,7 +4,7 @@ from dataclasses import asdict
 
 from adrevo.archive import Archive
 from adrevo.config import AdrevoConfig
-from adrevo.distillation import distill
+from adrevo.distiller import distill
 from adrevo.race import race
 
 
