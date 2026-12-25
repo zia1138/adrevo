@@ -36,6 +36,14 @@ def trial_artifacts(metadata: JobMetadata) -> Path:
     return Path(directory)
 
 
+def remove(path: Path) -> None:
+    """Remove a file or directory tree if present, without following symlinks."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def write_json(path: Path, data: object) -> None:
     """Write JSON to a sibling temporary file, then replace the destination atomically."""
     temp = path.with_suffix(".tmp")

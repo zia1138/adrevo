@@ -23,7 +23,7 @@ uv run adrevo run examples/circle_packing --config config.py --verbose
 
 ## One Harbor task, three roles
 
-Each job starts from the same kind of snapshot. The project supplies one Dockerfile, one `task.toml`, one benchmark verifier and a application under `environment/app/`. The worker writes the selected job YAML unchanged and generates a role-specific `instruction.md`. Harbor always collects `/app`.
+Each job starts from the same kind of snapshot. The project supplies one Dockerfile, one `task.toml`, one benchmark verifier and an application under `environment/app/`. The worker writes the selected job YAML unchanged and generates a role-specific `instruction.md`. Harbor always collects `/app`.
 
 | Role | Project guide | What Adrevo uses from the collected application |
 | --- | --- | --- |
@@ -142,7 +142,7 @@ files.copy(
     source=archive.job_path(job_id),
     source_dir=files.trial_artifacts(record) / "app",
     destination=history / job_id,
-    include=snapshot.KNOWLEDGE_PATHS,
+    include=KNOWLEDGE_PATHS,
 )
 ```
 
@@ -202,7 +202,7 @@ Each Ray worker returns two references, one for the job tarball and one for its 
 
 All three roles use `archive.save_jobs(parallel.collect_jobs(jobs))`. The [parallel module](src/adrevo/parallel.py) coordinates cancellation and retrieves Ray results in submission order. The archive writes each tarball unchanged, registers its metadata in `job_history` and appends the batch to `jobs.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The driver [builds the active snapshot](src/adrevo/snapshot.py) once per change. Planners and optimizers receive the same snapshot, including the current `AGENTS.md`. The planner and distiller also receive a [history tarball](src/adrevo/history.py). It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The archive builds snapshots in `save_initial()`, `promote()`, `reset_implementation()` and `replace_knowledge()`. Planners and optimizers receive the same snapshot, including the current `AGENTS.md`. The planner and distiller also receive a [history tarball](src/adrevo/history.py). It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
 
 With Ray initialized, call the Python entry point using your project configuration.
 

@@ -3,8 +3,8 @@
 import shutil
 from pathlib import Path
 
-from adrevo import files, harbor, snapshot
-from adrevo.archive import Archive
+from adrevo import files, harbor
+from adrevo.archive import KNOWLEDGE_PATHS, Archive
 from adrevo.records import JobMetadata, RaceSummary
 
 
@@ -34,7 +34,7 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
                         source=archive.job_path(job_id),
                         source_dir=files.trial_artifacts(record) / "app",
                         destination=folder,
-                        include=snapshot.KNOWLEDGE_PATHS,
+                        include=KNOWLEDGE_PATHS,
                     )
                 # Even an interrupted job with no collected files has a known
                 # assignment and status. Never write back to the original job.
