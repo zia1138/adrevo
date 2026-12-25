@@ -9,7 +9,7 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, parallel, tarball
+from adrevo import harbor, parallel
 from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.records import Strategy, TrialMetadata
@@ -23,11 +23,11 @@ def propose(archive: Archive, tier: Tier) -> list[Strategy]:
     """Return strategies in worker order, each linked to its own trial."""
     trials = []
     try:
-        for slot, template in enumerate(tier.workers()):
+        for slot, job_yaml_path in enumerate(tier.job_yaml_paths()):
             trial = run_proposal.remote(
                 archive.incumbent,
-                agent=harbor.load_agent(template),
-                metadata=archive.create_metadata("propose", template, tier, slot),
+                job_yaml=job_yaml_path.read_bytes(),
+                metadata=archive.create_metadata("propose", job_yaml_path, tier, slot),
                 timeout_sec=archive.config.coordination_seconds,
             )
             trials.append(trial)
@@ -46,14 +46,14 @@ def propose(archive: Archive, tier: Tier) -> list[Strategy]:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_proposal(
     snapshot: bytes,
-    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, job_yaml: bytes, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one proposal, then package it before cleanup."""
     with harbor.temp_dir(prefix="adrevo-propose-") as root:
         build_proposal(root, snapshot, timeout_sec=timeout_sec)
-        harbor.write_auxiliary_job(root, agent)
+        harbor.write_auxiliary_job(root, job_yaml)
         harbor.execute(root, metadata)
-        return tarball.package_trial(root, metadata), metadata
+        return harbor.package_trial(root, metadata), metadata
 
 
 # Harbor task and prompt

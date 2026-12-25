@@ -9,7 +9,7 @@ from typing import Literal
 class Assignment:
     """Allocate this many parallel worker slots to a reusable Harbor job."""
 
-    job_yaml: Path  # Harbor JobConfig YAML defining one agent and its settings.
+    job_yaml_path: Path  # Harbor JobConfig YAML defining one agent and its settings.
     copies: int  # Number of parallel workers using this job in each race.
 
 
@@ -45,9 +45,12 @@ class Tier:
     # up to grace_seconds (grace), or keep the original deadline (finish).
     stop_policy: Literal["first_win", "grace", "finish"] = "grace"
 
-    def workers(self) -> list[Path]:
-        """Keep slot order stable from proposals through archived results."""
-        return [a.job_yaml for a in self.assignments for _ in range(a.copies)]
+    def job_yaml_paths(self) -> list[Path]:
+        """Return one job YAML path per slot, repeating each path by its copy count.
+
+        The index is the worker ID throughout planning and optimization.
+        """
+        return [a.job_yaml_path for a in self.assignments for _ in range(a.copies)]
 
 
 @dataclass
@@ -63,7 +66,7 @@ class AdrevoConfig:
 
     start_tier: str  # Name of the tier that runs the first race.
     tiers: tuple[Tier, ...]  # All worker groups and their transition rules.
-    distiller_yaml: Path  # Harbor job that turns race history into AGENTS.md.
+    distiller_job_yaml_path: Path  # Harbor job that turns race history into AGENTS.md.
     distillation_seconds: float = 900  # Agent time limit per distillation trial.
     # Total race budget across all tiers and restarts. A race can run many trials.
     max_races: int = 100
@@ -76,4 +79,4 @@ class AdrevoConfig:
     # Agent time limit for each planning trial, separate from race_seconds.
     coordination_seconds: float = 120
     # Harbor job that proposes one strategy per worker. Required in centralized mode.
-    strategy_generator_yaml: Path | None = None
+    strategy_generator_job_yaml_path: Path | None = None

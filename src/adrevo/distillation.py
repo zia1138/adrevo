@@ -22,15 +22,15 @@ OUTPUT = "AGENTS.md"
 
 def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     """Consolidate the latest race or all completed races before any restart."""
-    template = archive.config.distiller_yaml
-    metadata = archive.create_metadata("distill", template)
+    job_yaml_path = archive.config.distiller_job_yaml_path
+    metadata = archive.create_metadata("distill", job_yaml_path)
     # The triggering race has already been recorded, including on a miss.
     races = archive.race_history[-1:] if scope == "race" else archive.race_history
     metadata["races"] = [race["number"] for race in races]
     history = build_distillation_history(archive, set(metadata["races"]))
     trial = run_distillation.remote(
         archive.incumbent, history,
-        agent=harbor.load_agent(template), metadata=metadata,
+        job_yaml=job_yaml_path.read_bytes(), metadata=metadata,
         timeout_sec=archive.config.distillation_seconds,
     )
     [record] = archive.save_trials(parallel.collect_trials([trial]))
@@ -111,14 +111,14 @@ def append_verified_outcome(folder: Path, record: TrialMetadata) -> None:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distillation(
     snapshot: bytes, history: bytes,
-    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, job_yaml: bytes, metadata: TrialMetadata, timeout_sec: float,
 ) -> tuple[bytes, TrialMetadata]:
     """Collect the output directory and archive the full trial before cleanup."""
     with harbor.temp_dir(prefix="adrevo-distill-") as root:
         build_distillation(root, snapshot, history, timeout_sec=timeout_sec)
-        harbor.write_auxiliary_job(root, agent)
+        harbor.write_auxiliary_job(root, job_yaml)
         harbor.execute(root, metadata)
-        return tarball.package_trial(root, metadata), metadata
+        return harbor.package_trial(root, metadata), metadata
 
 
 # Harbor task and prompt

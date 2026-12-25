@@ -4,7 +4,7 @@ from time import monotonic
 
 import ray
 
-from adrevo import harbor, parallel
+from adrevo import parallel
 from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.coordination import coordinate
@@ -28,13 +28,13 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
     stop = parallel.Cancellation.remote()
     trials = []
     try:
-        workers = zip(tier.workers(), strategies, strict=True)
-        for slot, (template, strategy) in enumerate(workers):
-            metadata = archive.create_metadata("optimize", template, tier, slot)
+        jobs_and_strategies = zip(tier.job_yaml_paths(), strategies, strict=True)
+        for slot, (job_yaml_path, strategy) in enumerate(jobs_and_strategies):
+            metadata = archive.create_metadata("optimize", job_yaml_path, tier, slot)
             metadata["strategy_id"] = strategy.trial_id
             trial = run_optimization.remote(
                 archive.incumbent,
-                settings=harbor.load_template(template),
+                job_yaml=job_yaml_path.read_bytes(),
                 metadata=metadata,
                 strategy=strategy.text,
                 stop=stop,

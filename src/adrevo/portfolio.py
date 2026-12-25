@@ -11,7 +11,7 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, parallel, tarball
+from adrevo import harbor, parallel
 from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.records import Strategy, TrialMetadata
@@ -24,13 +24,13 @@ OUTPUT = "strategies.json"
 def portfolio(archive: Archive, tier: Tier) -> list[Strategy]:
     """Keep the shared generator ID for every strategy in this race."""
     slots = worker_specs(tier)
-    template = archive.config.strategy_generator_yaml
-    if template is None or not slots:
+    job_yaml_path = archive.config.strategy_generator_job_yaml_path
+    if job_yaml_path is None or not slots:
         raise ValueError("Portfolio generation requires a generator and worker slots")
     trial = run_portfolio.remote(
         archive.incumbent,
-        agent=harbor.load_agent(template),
-        metadata=archive.create_metadata("portfolio", template, tier),
+        job_yaml=job_yaml_path.read_bytes(),
+        metadata=archive.create_metadata("portfolio", job_yaml_path, tier),
         timeout_sec=archive.config.coordination_seconds,
         workers=slots,
     )
@@ -42,19 +42,17 @@ def portfolio(archive: Archive, tier: Tier) -> list[Strategy]:
 def worker_specs(tier: Tier) -> list[dict]:
     """Describe each slot for the portfolio prompt without exposing credentials.
 
-    worker_id is the zero-based output position. job_config is the YAML
-    filename, harness is the agent name or import path, and model is the
-    configured model name if supplied. Slots can share all three settings.
+    worker_id is the output position. Only the job filename, harness and
+    model are shared with the planner, even when several slots use one job.
     """
-    slots = []
-    for i, path in enumerate(tier.workers()):
-        agent = harbor.load_agent(path)
-        slots.append({
-            "worker_id": i, "job_config": path.name,
-            "harness": agent.get("name") or agent.get("import_path"),
-            "model": agent.get("model_name"),
-        })
-    return slots
+    return [
+        {
+            "worker_id": slot,
+            "job_yaml_name": job_yaml_path.name,
+            **harbor.describe_agent(job_yaml_path.read_bytes()),
+        }
+        for slot, job_yaml_path in enumerate(tier.job_yaml_paths())
+    ]
 
 
 # Ray worker
@@ -62,7 +60,7 @@ def worker_specs(tier: Tier) -> list[dict]:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_portfolio(
     snapshot: bytes,
-    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, job_yaml: bytes, metadata: TrialMetadata, timeout_sec: float,
     workers: list[dict],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one portfolio, then package it before cleanup."""
@@ -72,9 +70,9 @@ def run_portfolio(
             timeout_sec=timeout_sec,
             workers=workers,
         )
-        harbor.write_auxiliary_job(root, agent)
+        harbor.write_auxiliary_job(root, job_yaml)
         harbor.execute(root, metadata)
-        return tarball.package_trial(root, metadata), metadata
+        return harbor.package_trial(root, metadata), metadata
 
 
 # Harbor task and prompt

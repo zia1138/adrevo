@@ -11,7 +11,7 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, parallel, tarball
+from adrevo import harbor, parallel
 from adrevo.archive import Archive
 from adrevo.config import Tier
 from adrevo.records import Strategy, TrialMetadata
@@ -26,15 +26,16 @@ def negotiate(
     round_no: int, proposals: list[str],
 ) -> list[Strategy]:
     """Return strategies in worker order, each linked to its own trial."""
-    if len(proposals) != len(tier.workers()):
+    job_yaml_paths = tier.job_yaml_paths()
+    if len(proposals) != len(job_yaml_paths):
         raise ValueError("Negotiation needs one proposal per worker")
     trials = []
     try:
-        for slot, template in enumerate(tier.workers()):
+        for slot, job_yaml_path in enumerate(job_yaml_paths):
             trial = run_negotiation.remote(
                 archive.incumbent,
-                agent=harbor.load_agent(template),
-                metadata=archive.create_metadata("negotiate", template, tier, slot, round_no),
+                job_yaml=job_yaml_path.read_bytes(),
+                metadata=archive.create_metadata("negotiate", job_yaml_path, tier, slot, round_no),
                 timeout_sec=archive.config.coordination_seconds,
                 worker_id=slot, proposals=proposals,
             )
@@ -54,7 +55,7 @@ def negotiate(
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_negotiation(
     snapshot: bytes,
-    *, agent: dict, metadata: TrialMetadata, timeout_sec: float,
+    *, job_yaml: bytes, metadata: TrialMetadata, timeout_sec: float,
     worker_id: int, proposals: list[str],
 ) -> tuple[bytes, TrialMetadata]:
     """Build and run one negotiation, then package it before cleanup."""
@@ -64,9 +65,9 @@ def run_negotiation(
             timeout_sec=timeout_sec,
             worker_id=worker_id, proposals=proposals,
         )
-        harbor.write_auxiliary_job(root, agent)
+        harbor.write_auxiliary_job(root, job_yaml)
         harbor.execute(root, metadata)
-        return tarball.package_trial(root, metadata), metadata
+        return harbor.package_trial(root, metadata), metadata
 
 
 # Harbor task and prompt

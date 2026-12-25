@@ -16,12 +16,12 @@ class Strategy:
 
 
 class TrialMetadata(TypedDict):
-    """One Harbor invocation, stored in metadata.json and trials.jsonl."""
+    """One Harbor invocation, stored in adrevo_metadata.json and trials.jsonl."""
 
     # Assigned by the driver before submission.
     id: str  # Adrevo trial ID, e.g. 000002-optimize.
     kind: TrialKind  # Operation this worker performs, such as propose or optimize.
-    job_template: str  # Filename of the reusable Harbor job YAML.
+    job_yaml_name: str  # Filename of the reusable Harbor job YAML.
     coordination: str  # Run-wide planning mode (independent, peer or centralized).
     worker_id: int  # Zero-based slot within the batch.
     round_number: int | None  # Zero-based negotiation round, otherwise None.

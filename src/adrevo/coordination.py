@@ -18,7 +18,7 @@ def coordinate(archive: Archive, tier: Tier) -> list[Strategy]:
 
     # Independent and peer modes both let each worker form an initial idea
     # before seeing anyone else's proposal. Independent mode uses it directly.
-    count = len(tier.workers())
+    count = len(tier.job_yaml_paths())
     rounds = config.coordination_rounds if config.coordination == "peer" and count > 1 else 0
 
     proposals = propose(archive, tier)

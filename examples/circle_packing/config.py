@@ -52,8 +52,8 @@ def get_adrevo_config() -> AdrevoConfig:
                 ),
             ),
         ),
-        distiller_yaml=longer,
-        strategy_generator_yaml=longer,
+        distiller_job_yaml_path=longer,
+        strategy_generator_job_yaml_path=longer,
         coordination="peer",
         max_races=10,
     )

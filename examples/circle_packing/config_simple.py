@@ -23,7 +23,7 @@ def get_adrevo_config() -> AdrevoConfig:
             ),
         ),
         # Stay in this tier and skip paid distillation on both progress and stalls.
-        distiller_yaml=job,
+        distiller_job_yaml_path=job,
         coordination="independent",
         max_races=50,
     )

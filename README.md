@@ -39,9 +39,13 @@ For planning and distillation, Harbor checks that the answer file exists and has
 
 ## Configure a search
 
-Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Every job runs one sample with zero retries in a private task and output directory.
+Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml_path, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Every job runs one sample with zero retries in a private task and output directory.
 
-Optimization keeps the project's job settings. For planning and distillation, Adrevo builds a fresh Docker job using the selected harness, model, endpoint, credential references, agent environment variables and harness options. Adrevo sets `skip_install: true` for Pi and lets Harbor install other harnesses. The generated `task.toml` sets the timeouts, and Harbor collects only `/app/output`.
+`tier.job_yaml_paths()` returns one path per worker slot in assignment order. The driver reads the selected file and sends its bytes as `job_yaml` to each Ray worker. The trial record stores the original filename as `job_yaml_name`. Only [harbor.py](src/adrevo/harbor.py) interprets the YAML and writes the trial-specific `job.yaml`.
+
+Optimization copies the project YAML byte for byte. Set `tasks: [{path: ./}]` and omit datasets and `job_name`. Keep Harbor's defaults for `jobs_dir` (`jobs`), `n_samples` (1) and `retry.max_retries` (0). Adrevo validates these settings before launching workers.
+
+For planning and distillation, Adrevo builds a fresh Docker job using the selected harness, model, endpoint, credential references, agent environment variables and harness options. Adrevo sets `skip_install: true` for Pi and lets Harbor install other harnesses. The generated `task.toml` sets the timeouts, and Harbor collects only `/app/output`.
 
 CLI paths in the Python config resolve from the project directory. Use `--config` to select a different Python file, `--results-dir` to write under a new base directory grouped by project name, and `--ray-address` to connect to a cluster. `--max-races` applies across the entire search. Each race can involve many paid trials.
 
@@ -55,15 +59,15 @@ Choose one coordination policy for the run.
 
 - `independent` gives each worker one proposal trial.
 - `peer` starts with independent proposals. Each negotiation round gives every worker the same snapshot of the previous round. A single worker skips negotiation.
-- `centralized` uses one `strategy_generator_yaml` trial to return a JSON array of strategies in worker order.
+- `centralized` uses the job at `strategy_generator_job_yaml_path` to return a JSON array of strategies in worker order.
 
 ## What evolves
 
 Put the starter workspace in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. Include a nonblank [AGENTS.md](examples/circle_packing/environment/app/AGENTS.md) describing the objective, constraints, evaluation steps and submission requirements. Keep research notes in the same file.
 
-The project's `instruction.md` remains available for standalone Harbor runs. During search each builder writes its own complete `instruction.md` for its role. All roles use the workspace guide for project details. Optimizers and distillers can revise the guide and are instructed to preserve the project definition.
+A project may include `instruction.md` for standalone Harbor runs. Adrevo excludes it from snapshots. During search each builder writes its own complete `instruction.md` for its role. All roles use the workspace guide for project details. Optimizers and distillers can revise the guide and are instructed to preserve the project definition.
 
-Declare the workspace in the benchmark's `task.toml` so every optimizer and nop snapshot collects it at `artifacts/app/`.
+Declare the workspace in the benchmark's `task.toml` so each optimization trial collects it at `artifacts/app/`.
 
 ```toml
 [[artifacts]]
@@ -103,7 +107,7 @@ Here the first miss distills the latest race and stays in `explore`. A second co
 
 The driver records the failure count and selected transition in `search.json`. The final race still executes any configured transition, including a paid distillation. `max_races` caps optimization races only.
 
-## Inspect one trial
+## Snapshots and archived trials
 
 Each Harbor invocation produces one **.tar.gz** containing the exact task inputs, a replay job, metadata and Harbor's original output. A one-worker run with one race looks like this.
 
@@ -118,7 +122,11 @@ circle_packing/
     000002-optimize.tar.gz
 ```
 
-`initial.tar.gz` and `best.tar.gz` are runnable task snapshots with a `nop` job. The latter appears after the first valid submission. `search.json` reports the best trial, race outcomes and the `distillation_id` of each race that triggered distillation. `trials.jsonl` indexes the metadata already inside each trial. Negotiations, portfolios and distillations use the same numbering and archive format.
+**Snapshots** supply inputs for future workers. Both `initial.tar.gz` and `best.tar.gz` contain only `task.toml`, `environment/`, `tests/` and optional `solution/`. The first freezes the starter. The second appears after the first valid submission and puts the best workspace in `environment/app/`.
+
+**Archived trials** preserve individual Harbor runs. To replay a run, extract its tarball under `trials/`. For an optimization, the worker takes a snapshot, adds its own `instruction.md` and `job.yaml`, runs Harbor and archives the whole directory with `adrevo_metadata.json`. Promotion copies only the collected `/app` back into the next snapshot.
+
+`search.json` reports the best trial ID and score (`best` and `best_score`), race outcomes and the `distillation_id` of each race that triggered distillation. `trials.jsonl` indexes the metadata already inside each trial. Negotiations, portfolios and distillations use the same numbering and archive format.
 
 Use the Adrevo trial ID (`metadata["id"]`, such as `000002-optimize`) to look up a trial in the archive. Harbor's own UUID is stored separately in `metadata["harbor_trial_id"]` when available. `harbor_trial_dir` locates the output inside the tarball. `worker_id` and `round_number` are zero-based. Only negotiation trials have a non-null round number. See [TrialMetadata and RaceSummary](src/adrevo/records.py) for the fields and when they appear.
 
@@ -128,20 +136,20 @@ From the run directory, inspect an optimization without starting Harbor.
 mkdir review
 tar -xzf trials/000002-optimize.tar.gz -C review
 cd review
-cat metadata.json
+cat adrevo_metadata.json
 ls environment/app/
-ls jobs/trial/*/artifacts/app/
+ls jobs/*/*/artifacts/app/
 ```
 
-The extracted directory is a Harbor task. `instruction.md` includes the assigned strategy. Compare `environment/app/` (before) with `jobs/trial/*/artifacts/app/` (after). The metadata identifies the parent, strategy trial, worker and rewards. Interrupted jobs may have partial output. For downstream training, keep archived results and metadata out of agent inputs.
+The extracted directory is a Harbor task. `instruction.md` includes the assigned strategy. Compare `environment/app/` (before) with `jobs/*/*/artifacts/app/` (after). The metadata identifies the parent, strategy trial, worker and rewards. Interrupted jobs may have partial output. For downstream training, keep archived results and metadata out of agent inputs.
 
-From that directory, `harbor run -c job.yaml` replays the task under a fresh job name, preserving `jobs/trial/`. Replay still requires the configured provider access and external resources and may incur charges. Keep archives private because settings, logs and trajectories can contain sensitive data.
+From that directory, `harbor run -c job.yaml` replays the task under a fresh job name, preserving the original output under `jobs/`. Replay still requires the configured provider access and external resources and may incur charges. Keep archives private because settings, logs and trajectories can contain sensitive data.
 
 ## Automatic distillation
 
 Optimization agents maintain `/app/AGENTS.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. If a winning worker omits or empties the guide, promotion retains the previous guide in the new snapshot. This fallback leaves the score and archived submission unchanged.
 
-Set `distiller_yaml` and `distillation_seconds` in `AdrevoConfig`. Both scopes use the same [distiller](src/adrevo/distillation.py). It receives the incumbent workspace and a temporary copy of each selected optimizer's knowledge.
+Set `distiller_job_yaml_path` and `distillation_seconds` in `AdrevoConfig`. Both scopes use the same [distiller](src/adrevo/distillation.py). It receives the incumbent workspace and a temporary copy of each selected optimizer's knowledge.
 
 ```text
 /app/input/
@@ -157,15 +165,15 @@ The distiller reconciles findings, removes obsolete advice and writes concise gu
 
 ## Read the implementation
 
-Start with [search](src/adrevo/search.py) for tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. Each `Strategy` pairs its text with the planning trial ID. The driver reads the YAML templates and allocates an Adrevo trial ID before each submission. `race()` returns a summary. `search()` chooses the transition and records that summary before distillation. `Archive.promote()` adopts the winning trial by ID and publishes it if it sets a global best.
+Start with [search](src/adrevo/search.py) for tier transitions. [race](src/adrevo/race.py) asks the [coordinator](src/adrevo/coordination.py) for strategies, submits optimizers to Ray and decides when to stop. Each `Strategy` pairs its text with the planning trial ID. The driver allocates an Adrevo trial ID before each submission. `race()` returns a summary. `search()` chooses the transition and records that summary before distillation. `Archive.promote()` adopts the winning trial by ID and publishes it if it sets a global best.
 
-Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adrevo/proposal.py) for one trial. Each worker builds the Harbor task directly in its temporary directory. [Packaging](src/adrevo/tarball.py) preserves that layout in a single `.tar.gz` and rewrites the job paths for replay.
+Follow [run_optimization](src/adrevo/optimization.py) or [run_proposal](src/adrevo/proposal.py) for one trial. Each worker builds the Harbor task directly in its temporary directory. The worker runs `harbor run -c job.yaml` from the task root. [harbor.package_trial()](src/adrevo/harbor.py) adds the Adrevo record and [tarball.pack()](src/adrevo/tarball.py) archives the directory without rewriting the YAML.
 
 | Path in the worker directory and archive | Contents |
 | --- | --- |
 | `instruction.md`, `task.toml`, `environment/`, `tests/`, optional `solution/` | Harbor task inputs |
-| `job.yaml` | `job.yaml` with relative paths for replay |
-| `metadata.json` | `metadata.json` with provenance and rewards |
+| `job.yaml` | Original optimization YAML or generated auxiliary YAML |
+| `adrevo_metadata.json` | Adrevo trial ID, provenance and verifier results |
 | `jobs/` | Original Harbor output under `jobs/` |
 
 Each Ray worker returns two references, one for the trial tarball and one for its metadata. Planning and distillation run to completion with `harbor.execute()`. Only optimizers use `harbor.execute_race_trial()`. The driver watches their metadata for a winning score or deadline, then signals cancellation. Running optimizers send Harbor SIGINT and wait for teardown. Verified results that arrive during shutdown still compete. After collection, `select_winner()` chooses the highest valid score, breaking ties by submission order.
@@ -189,7 +197,7 @@ if archive.best_id is not None:
     print(archive.best_score, archive.trial_path(archive.best_id))
 ```
 
-When `archive.best_id` is set, read the runnable snapshot with `(archive.root / "best.tar.gz").read_bytes()`. Its `metadata.json` records the winning Adrevo ID in `source_trial_id` alongside the score. Use `archive.load_trial(archive.best_id)` to retrieve the full winning trial with logs and artifacts.
+When `archive.best_id` is set, read `(archive.root / "best.tar.gz").read_bytes()` for the best input snapshot. Use `archive.best_score` for its score and `archive.load_trial(archive.best_id)` for the archived trial that produced it.
 
 ## Related Work
 

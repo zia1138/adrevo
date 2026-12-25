@@ -1,16 +1,17 @@
 """Durable layout on the driver filesystem.
 
-    initial.tar.gz                 original task with a nop job
-    best.tar.gz                    same task with the best verified /app
+    initial.tar.gz                 starter input snapshot
+    best.tar.gz                    input snapshot with the best verified /app
     search.json                    race outcomes and current global best
     trials.jsonl                   one metadata record per invocation
     trials/000001-propose.tar.gz
     trials/000002-optimize.tar.gz
     ...
 
-Every trial tarball extracts directly to a Harbor task. Its root also contains
-job.yaml, metadata.json and the native jobs/ output. Only the original task
-supplies the verifier and build instructions for subsequent races.
+Snapshots supply inputs for future work. Each trials/ tarball preserves a
+single Harbor invocation for inspection and replay, including instruction.md,
+job.yaml, adrevo_metadata.json and any native jobs/ output. The best field
+in search.json links best.tar.gz to its source trial.
 """
 
 import json
@@ -38,7 +39,7 @@ class Archive:
     """Driver-owned search state and persistence. Never send this object to Ray.
 
     trial_history maps each Adrevo ID to the trial metadata also stored in
-    metadata.json and trials.jsonl. race_history holds one summary per completed
+    adrevo_metadata.json and trials.jsonl. race_history holds one summary per completed
     race in chronological order. For example, to inspect the most recent
     winner's verifier output, follow its ID back to the trial record.
 
@@ -61,9 +62,9 @@ class Archive:
         self.trial_history: dict[str, TrialMetadata] = {}  # Adrevo trial ID to trial metadata.
         self.race_history: list[RaceSummary] = []  # Completed race summaries across all tiers.
 
-        # Each worker receives one ready-to-use benchmark snapshot.
-        self.initial = self.save_initial(config.base_task)  # Immutable starter task.
-        self.incumbent = self.initial  # Active task, even before the first valid score.
+        # Workers build their own tasks from these shared input snapshots.
+        self.initial = self.save_initial(config.base_task)  # Immutable starter inputs.
+        self.incumbent = self.initial  # Inputs for the next race.
 
         # Keys into trial_history for the active trials.
         self.incumbent_id: str | None = None  # Parent for the next race.
@@ -111,12 +112,11 @@ class Archive:
 
     def promote(self, trial_id: str) -> None:
         """Adopt the winner, retaining the previous guide if the worker omitted it."""
-        winner = self.trial_history[trial_id]
-        score = winner["score"]
+        score = self.trial_history[trial_id]["score"]
         if score is None:
             raise ValueError(f"Cannot promote unscored trial {trial_id}")
 
-        self.incumbent = snapshot.winning_snapshot(self.incumbent, self.load_trial(trial_id), winner)
+        self.incumbent = snapshot.winning_snapshot(self.incumbent, self.load_trial(trial_id))
         self.incumbent_id = trial_id
         best_score = self.best_score
         if best_score is None or score > best_score:
@@ -124,14 +124,14 @@ class Archive:
             self.best_id = trial_id
 
     def create_metadata(
-        self, kind: TrialKind, template: Path, tier: Tier | None = None,
+        self, kind: TrialKind, job_yaml_path: Path, tier: Tier | None = None,
         worker_id: int = 0, round_number: int | None = None,
     ) -> TrialMetadata:
         """Allocate a new trial ID and create the trial record before submission.
 
         id is the Adrevo trial ID and filename stem, e.g. "000042-optimize".
         Harbor's own UUID is recorded separately as harbor_trial_id when available.
-        kind is propose, negotiate, portfolio, optimize or distill. job_template
+        kind is propose, negotiate, portfolio, optimize or distill. job_yaml_name
         names the YAML file and coordination records the run-wide policy.
         worker_id is the zero-based slot. round_number is the zero-based
         negotiation round or None for other kinds.
@@ -146,7 +146,7 @@ class Archive:
         """
         record: TrialMetadata = {
             "id": f"{next(self.sequence):06d}-{kind}", "kind": kind,
-            "job_template": template.name, "coordination": self.config.coordination,
+            "job_yaml_name": job_yaml_path.name, "coordination": self.config.coordination,
             "worker_id": worker_id, "round_number": round_number, "score": None,
         }
         if tier is not None:
@@ -160,6 +160,7 @@ class Archive:
         return self.root / "trials" / f"{trial_id}.tar.gz"
 
     def load_trial(self, trial_id: str) -> bytes:
+        """Return the archived trial, including its original inputs and collected output."""
         return self.trial_path(trial_id).read_bytes()
 
     def save_trial(self, data: bytes, metadata: TrialMetadata) -> None:
@@ -207,7 +208,7 @@ class Archive:
         })
 
     def save_initial(self, base_task: Path) -> bytes:
-        """Freeze the starter task once. Only the driver needs the project files."""
+        """Freeze the starter inputs once. Only the driver needs the project files."""
         destination = self.root / "initial.tar.gz"
         data = snapshot.initial_snapshot(base_task)
         write_bytes(destination, data)

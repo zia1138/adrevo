@@ -1,9 +1,9 @@
-"""Portable Harbor trials and task snapshots. All transport values are ordinary tar.gz bytes.
+"""Pack snapshots and archived trials as tar.gz bytes.
 
-The worker's temporary directory is the Harbor task and the archive root.
-Packaging keeps jobs/ in place, adds metadata.json and rewrites job.yaml
-with relative paths for replay. The same metadata goes
-to Ray as a separate return value for quick access to the verifier score.
+snapshot.py uses pack() directly for reusable benchmark inputs. Workers call
+harbor.package_trial() after Harbor exits to preserve the generated task, replay job,
+Adrevo record and any Harbor output. Ray returns the record separately too,
+so the driver can compare scores without unpacking trial archives.
 """
 
 import json
@@ -11,9 +11,10 @@ import tarfile
 from io import BytesIO
 from pathlib import Path
 
-import yaml
-
 from adrevo.records import TrialMetadata
+
+
+TRIAL_METADATA = "adrevo_metadata.json"
 
 
 def write_json(path: Path, data: object) -> None:
@@ -31,20 +32,9 @@ def pack(root: Path) -> bytes:
     buffer = BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz", compresslevel=3) as tar:
         # Put metadata first so readers can locate artifacts without scanning jobs/.
-        for path in sorted(root.iterdir(), key=lambda p: (p.name != "metadata.json", p.name)):
+        for path in sorted(root.iterdir(), key=lambda p: (p.name != TRIAL_METADATA, p.name)):
             tar.add(path, arcname=path.name, filter=regular)
     return buffer.getvalue()
-
-
-def package_trial(root: Path, metadata: TrialMetadata) -> bytes:
-    """Replace worker-local job paths with replay paths and keep original outputs."""
-    job = root / "job.yaml"
-    settings = yaml.safe_load(job.read_text())
-    settings.update(tasks=[{"path": "./"}], jobs_dir="jobs")
-    settings.pop("job_name", None)
-    job.write_text(yaml.safe_dump(settings, sort_keys=False))
-    write_json(root / "metadata.json", metadata)
-    return pack(root)
 
 
 def read_file(data: bytes, path: str) -> bytes | None:
@@ -64,21 +54,15 @@ def read_text(data: bytes, path: str) -> str:
     return contents.decode()
 
 
-def read_metadata(data: bytes) -> dict:
-    """Read the JSON record embedded in a trial or best.tar.gz snapshot.
-
-    Trial records include the submission and result fields documented in
-    Archive.create_metadata and harbor.execute. The best snapshot contains just
-    source_trial_id and score. The initial task has no metadata file.
-    """
-    return json.loads(read_text(data, "metadata.json"))
+def read_trial_metadata(trial: bytes) -> TrialMetadata:
+    """Read the Adrevo record embedded only in an archived trial."""
+    return json.loads(read_text(trial, TRIAL_METADATA))
 
 
 def extract_artifact(data: bytes, source: str, destination: Path) -> None:
     """Use the embedded directory to restore an artifact without an external index."""
-    metadata = read_metadata(data)
-    # Older trial tarballs stored this path under "directory".
-    directory = metadata.get("harbor_trial_dir") or metadata.get("directory")
+    metadata = read_trial_metadata(data)
+    directory = metadata.get("harbor_trial_dir")
     if not directory:
         raise ValueError("Trial has no Harbor output directory")
     extract_tree(data, destination, Path(directory) / "artifacts" / source.lstrip("/"))

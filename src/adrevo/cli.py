@@ -46,17 +46,18 @@ def resolve_paths(config: AdrevoConfig, root: Path) -> AdrevoConfig:
     tiers = []
     for tier in config.tiers:
         assignments = tuple(
-            replace(a, job_yaml=absolute(a.job_yaml)) for a in tier.assignments
+            replace(a, job_yaml_path=absolute(a.job_yaml_path))
+            for a in tier.assignments
         )
         tiers.append(replace(tier, assignments=assignments))
-    generator = config.strategy_generator_yaml
+    generator = config.strategy_generator_job_yaml_path
     return replace(
         config,
         base_task=absolute(config.base_task),
         archive=absolute(config.archive),
         tiers=tuple(tiers),
-        distiller_yaml=absolute(config.distiller_yaml),
-        strategy_generator_yaml=absolute(generator) if generator else None,
+        distiller_job_yaml_path=absolute(config.distiller_job_yaml_path),
+        strategy_generator_job_yaml_path=absolute(generator) if generator else None,
     )
 
 
@@ -66,8 +67,6 @@ def validate_search(config: AdrevoConfig) -> None:
         raise ValueError("Distillation timeout must be finite and positive")
     if not config.tiers or config.coordination not in ("independent", "peer", "centralized"):
         raise ValueError("Choose at least one tier and a supported coordination mode")
-    if config.coordination == "centralized" and not config.strategy_generator_yaml:
-        raise ValueError("Centralized coordination requires strategy_generator_yaml")
     for name in ("max_races", "coordination_rounds"):
         value = getattr(config, name)
         if type(value) is not int or value < 0:
@@ -87,9 +86,12 @@ def validate_search(config: AdrevoConfig) -> None:
 
     # The same YAML can fill many slots across tiers. Validate each file
     # once, including the distiller even if only the first tier is configured.
-    templates = {config.distiller_yaml}
+    optimization_paths: set[Path] = set()
+    auxiliary_paths = {config.distiller_job_yaml_path}
     if config.coordination == "centralized":
-        templates.add(config.strategy_generator_yaml)
+        if config.strategy_generator_job_yaml_path is None:
+            raise ValueError("Centralized coordination requires strategy_generator_job_yaml_path")
+        auxiliary_paths.add(config.strategy_generator_job_yaml_path)
     for tier in config.tiers:
         if not tier.name or Path(tier.name).name != tier.name or not tier.assignments:
             raise ValueError("Each tier needs a simple name and at least one assignment")
@@ -109,10 +111,10 @@ def validate_search(config: AdrevoConfig) -> None:
             raise ValueError(f"Invalid deadline or grace period for {tier.name}")
         if any(type(a.copies) is not int or a.copies < 1 for a in tier.assignments):
             raise ValueError(f"{tier.name} needs positive integer copy counts")
-        templates.update(a.job_yaml for a in tier.assignments)
+        optimization_paths.update(a.job_yaml_path for a in tier.assignments)
 
-    for path in templates:
-        harbor.validate_job(path)
+    for job_yaml_path in optimization_paths | auxiliary_paths:
+        harbor.validate_job(job_yaml_path, optimization=job_yaml_path in optimization_paths)
 
 
 def _load_project_config(

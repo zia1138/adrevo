@@ -25,7 +25,8 @@ def validate_base_task(root: Path) -> None:
     """Check the benchmark layout, task schema and /app artifact mapping."""
     if not (root / "environment/app").is_dir():
         raise ValueError("Place the initial workspace in environment/app/")
-    for name in ("instruction.md", "task.toml", "environment/Dockerfile", "tests/test.sh"):
+    # Each task builder supplies its own instruction.md.
+    for name in ("task.toml", "environment/Dockerfile", "tests/test.sh"):
         if not (root / name).is_file():
             raise ValueError(f"Missing base task file {root / name}")
 
@@ -34,7 +35,7 @@ def validate_base_task(root: Path) -> None:
     if guide.is_symlink() or not guide.is_file() or not guide.read_text().strip():
         raise ValueError(f"Provide a nonempty project guide at {guide}")
 
-    # Every optimizer and nop snapshot relies on the same collected workspace.
+    # Promotion requires Harbor to collect the /app workspace.
     path = root / "task.toml"
     config = TaskConfig.model_validate_toml(path.read_text())
     for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
@@ -47,11 +48,22 @@ def validate_base_task(root: Path) -> None:
     raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
 
 
-def validate_job(path: Path) -> None:
-    """Ask Harbor to parse the template and require a fresh trial with verification."""
-    job = JobConfig.model_validate(load_template(path))
+def validate_job(job_yaml_path: Path, *, optimization: bool) -> None:
+    """Only optimization uses the supplied job verbatim, including on replay."""
+    job_yaml = job_yaml_path.read_bytes()
+    job = JobConfig.model_validate(_parse_job_yaml(job_yaml, str(job_yaml_path)))
     if job.verifier.disable or job.install_only or job.source_jobs:
-        raise ValueError(f"{path} must run an agent and verifier in a new trial")
+        raise ValueError(f"{job_yaml_path} must run an agent and verifier in a new trial")
+    if not optimization:
+        return
+
+    # Both the worker and anyone replaying the archive run from the task root.
+    if job.datasets or len(job.tasks) != 1 or job.tasks[0].path != Path(".") or job.tasks[0].git_url:
+        raise ValueError(f"{job_yaml_path} must specify one local task at ./ and no datasets")
+    if job.n_samples != 1 or job.retry.max_retries != 0:
+        raise ValueError(f"{job_yaml_path} must use one sample and zero retries")
+    if job.jobs_dir != Path("jobs") or "job_name" in job.model_fields_set:
+        raise ValueError(f"{job_yaml_path} must use jobs/ and omit job_name for fresh replays")
 
 
 def write_auxiliary_dockerfile(root: Path) -> None:
@@ -153,36 +165,41 @@ def read_verified_file(data: bytes, metadata: TrialMetadata, output: str) -> str
     return text
 
 
-def load_template(path: Path) -> dict:
+def _parse_job_yaml(job_yaml: bytes, source: str = "Job YAML") -> dict:
     """Read a Harbor v2 job with exactly one agent from the project."""
-    job = yaml.safe_load(path.read_text())
+    job = yaml.safe_load(job_yaml)
     if not isinstance(job, dict) or job.get("schema_version") != 2:
-        raise ValueError(f"{path} must be a Harbor v2 job")
+        raise ValueError(f"{source} must be a Harbor v2 job")
     agents = job.get("agents")
     if not isinstance(agents, list) or len(agents) != 1 or not isinstance(agents[0], dict):
-        raise ValueError(f"{path} must define exactly one agent")
+        raise ValueError(f"{source} must define exactly one agent")
     if not (agents[0].get("name") or agents[0].get("import_path")):
-        raise ValueError(f"{path} needs an agent name or import_path")
+        raise ValueError(f"{source} needs an agent name or import_path")
     return job
 
 
-def load_agent(path: Path) -> dict:
-    """Select the project's single agent without sending the entire job to Ray."""
-    return load_template(path)["agents"][0]
+def describe_agent(job_yaml: bytes) -> dict[str, str | None]:
+    """Expose only the harness and model to the portfolio planner."""
+    agent = _parse_job_yaml(job_yaml)["agents"][0]
+    return {
+        "harness": agent.get("name") or agent.get("import_path"),
+        "model": agent.get("model_name"),
+    }
 
 
-def write_optimization_job(root: Path, settings: dict) -> None:
-    """Keep the benchmark job's environment, verifier, artifacts and agent settings."""
-    _write_trial_job(root, settings.copy())
+def write_optimization_job(root: Path, job_yaml: bytes) -> None:
+    """Preserve the validated project job byte for byte, including comments."""
+    (root / "job.yaml").write_bytes(job_yaml)
 
 
-def write_auxiliary_job(root: Path, agent: dict) -> None:
+def write_auxiliary_job(root: Path, job_yaml: bytes) -> None:
     """Build a fresh planning or distillation job from the selected agent.
 
     The generated task.toml sets the agent and verifier timeouts. Copy only
     harness and inference settings so benchmark limits, mounts, trajectories
     and artifact rules cannot override the auxiliary task's execution.
     """
+    agent = _parse_job_yaml(job_yaml)["agents"][0]
     fields = (
         "name", "import_path", "model_name", "base_url", "model_api_format",
         "model_api_key_name", "skip_model_parsing", "env",
@@ -197,26 +214,25 @@ def write_auxiliary_job(root: Path, agent: dict) -> None:
     if kwargs:
         harness["kwargs"] = kwargs
 
-    _write_trial_job(root, {
+    job = {
         "schema_version": 2,
+        "tasks": [{"path": "./"}],
         "agents": [harness],
         "environment": {"type": "docker"},
         "verifier": {"disable": False},
         "artifacts": ["/app/output"],
-    })
+    }
+    (root / "job.yaml").write_text(yaml.safe_dump(job, sort_keys=False))
 
 
-def _write_trial_job(root: Path, settings: dict) -> None:
-    """Bind one Harbor invocation to its private task and results directory."""
-    settings.update(
-        tasks=[{"path": str(root)}], datasets=[], job_name="trial",
-        jobs_dir=str(root / "jobs"), n_samples=1, retry={"max_retries": 0},
-    )
-    (root / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))
+def package_trial(root: Path, metadata: TrialMetadata) -> bytes:
+    """Add the trial record and archive the directory exactly as Harbor used it."""
+    tarball.write_json(root / tarball.TRIAL_METADATA, metadata)
+    return tarball.pack(root)
 
 
 def _run_harbor(
-    job_yaml: Path, metadata: TrialMetadata, stop_requested: Callable[[], bool] | None,
+    root: Path, metadata: TrialMetadata, stop_requested: Callable[[], bool] | None,
 ) -> None:
     """Record the Harbor process lifetime, including teardown after cancellation.
 
@@ -233,8 +249,8 @@ def _run_harbor(
     started = monotonic()
     interrupted = False
     process = subprocess.Popen(
-        ["harbor", "run", "-c", str(job_yaml)],
-        cwd=job_yaml.parent,
+        ["harbor", "run", "-c", "job.yaml"],
+        cwd=root,
         start_new_session=True,
     )
     try:
@@ -275,7 +291,8 @@ def read_result(jobs: Path, metadata: TrialMetadata) -> None:
     metadata["agent"] = None
     metadata["model"] = None
     metadata["cost_usd"] = None
-    paths = list((jobs / "trial").glob("*/result.json"))
+    # Each worker runs one job with one trial. Harbor names both directories.
+    paths = list(jobs.glob("*/*/result.json"))
     if not paths:
         metadata.setdefault("status", "interrupted" if metadata.get("interrupted") else "missing_result")
         return
@@ -311,7 +328,7 @@ def execute(root: Path, metadata: TrialMetadata) -> None:
     """Run one Harbor job and update the caller's metadata dict in place.
 
     The driver supplies the Adrevo trial ID, task kind, job
-    template, worker slot and provenance. Those fields survive unchanged.
+    YAML filename, worker slot and provenance. Those fields survive unchanged.
     This function returns None and adds the following fields.
 
     Process and outcome:
@@ -322,7 +339,7 @@ def execute(root: Path, metadata: TrialMetadata) -> None:
         error: Exception message, present only for "worker_error".
 
     Harbor result (None when unavailable):
-        harbor_trial_dir: Trial path relative to the trial tarball root, e.g. "jobs/trial/abc".
+        harbor_trial_dir: Trial path relative to the trial tarball root, "jobs/<job>/<trial>".
         harbor_trial_id: Harbor's trial UUID, distinct from Adrevo's metadata["id"].
         agent: Agent harness name reported by Harbor.
         model: Model name reported by Harbor.
@@ -363,7 +380,7 @@ def _execute(
     """Share result parsing and error reporting across both execution paths."""
     metadata["score"] = None
     try:
-        _run_harbor(root / "job.yaml", metadata, stop_requested)
+        _run_harbor(root, metadata, stop_requested)
         read_result(root / "jobs", metadata)
         if directory := metadata.get("harbor_trial_dir"):
             app = root / directory / "artifacts" / "app"

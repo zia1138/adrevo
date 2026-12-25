@@ -1,23 +1,21 @@
-"""Build runnable Harbor tasks from the starter, a winner or distilled knowledge.
+"""Build input snapshots for future workers.
 
-Snapshots contain the benchmark inputs and a nop replay job. Raw trial logs
-and artifacts stay in the archive. Only the workspace evolves between races.
+A snapshot contains task.toml, environment/, tests/ and optional solution/.
+The optimizer adds instruction.md and job.yaml for a specific trial. Promotion
+brings back only the winning /app. The Dockerfile and verifier stay unchanged.
 """
 
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import yaml
-
 from adrevo import tarball
-from adrevo.records import TrialMetadata
 
 
 # Only these workspace entries may travel independently of the implementation.
 # A future skills directory can be added here without changing the search loop.
 KNOWLEDGE_PATHS = ("AGENTS.md",)
-TASK_ENTRIES = ("instruction.md", "task.toml", "environment", "tests", "solution")
+SNAPSHOT_ENTRIES = ("task.toml", "environment", "tests", "solution")
 
 
 def extract_knowledge(source: Path | bytes, workspace: Path, destination: Path) -> None:
@@ -29,16 +27,16 @@ def extract_knowledge(source: Path | bytes, workspace: Path, destination: Path) 
     tarball.extract_tree(source, destination, workspace, entries=KNOWLEDGE_PATHS)
 
 
-def extract_task(data: bytes, destination: Path) -> None:
+def extract_inputs(data: bytes, destination: Path) -> None:
     """Restore only the task inputs, excluding results and replay settings."""
-    tarball.extract_tree(data, destination, entries=TASK_ENTRIES)
+    tarball.extract_tree(data, destination, entries=SNAPSHOT_ENTRIES)
 
 
-def winning_snapshot(incumbent: bytes, trial: bytes, winner: TrialMetadata) -> bytes:
+def winning_snapshot(incumbent: bytes, trial: bytes) -> bytes:
     """Adopt the winning workspace and retain a usable guide for the next race."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        extract_task(incumbent, root)
+        extract_inputs(incumbent, root)
         app = root / "environment" / "app"
         guide = app / "AGENTS.md"
         previous_guide = guide.read_bytes()
@@ -46,17 +44,13 @@ def winning_snapshot(incumbent: bytes, trial: bytes, winner: TrialMetadata) -> b
         shutil.rmtree(app)
         tarball.extract_artifact(trial, "/app", app)
         if not any(app.iterdir()):
-            raise ValueError(f"Missing workspace in {winner['id']}")
+            raise ValueError("Winning trial has no collected /app workspace")
         # A missing notebook does not affect scoring. Restore the previous
         # project definition only in the snapshot, leaving raw artifacts intact.
         if guide.is_dir():
             shutil.rmtree(guide)
         if not guide.is_file() or not guide.read_text(errors="ignore").strip():
             guide.write_bytes(previous_guide)
-        write_nop_job(root)
-        tarball.write_json(root / "metadata.json", {
-            "source_trial_id": winner["id"], "score": winner["score"],
-        })
         return tarball.pack(root)
 
 
@@ -73,12 +67,11 @@ def replace_knowledge(workspace: Path, source: Path) -> None:
 
 
 def with_knowledge(snapshot: bytes, source: Path) -> bytes:
-    """Rebuild a runnable benchmark with its original code and new knowledge."""
+    """Update knowledge in the snapshot while preserving its implementation."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        extract_task(snapshot, root)
+        extract_inputs(snapshot, root)
         replace_knowledge(root / "environment/app", source)
-        write_nop_job(root)
         return tarball.pack(root)
 
 
@@ -100,18 +93,8 @@ def initial_snapshot(base_task: Path) -> bytes:
     """Freeze the starter files for this search."""
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        for name in TASK_ENTRIES:
+        for name in SNAPSHOT_ENTRIES:
             source = base_task / name
             if source.exists():
                 copy_snapshot(source, root / name)
-        write_nop_job(root)
         return tarball.pack(root)
-
-
-def write_nop_job(root: Path) -> None:
-    """Use Harbor's nop agent to evaluate a snapshot without editing the workspace."""
-    settings = {
-        "schema_version": 2, "tasks": [{"path": "./"}],
-        "agents": [{"name": "nop"}], "retry": {"max_retries": 0},
-    }
-    (root / "job.yaml").write_text(yaml.safe_dump(settings, sort_keys=False))

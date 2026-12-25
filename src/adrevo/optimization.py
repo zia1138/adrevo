@@ -13,7 +13,7 @@ from pathlib import Path
 
 import ray
 
-from adrevo import harbor, parallel, snapshot, tarball
+from adrevo import harbor, parallel, snapshot
 from adrevo.records import TrialMetadata
 
 
@@ -23,7 +23,7 @@ from adrevo.records import TrialMetadata
 def run_optimization(
     incumbent: bytes,
     *,
-    settings: dict,
+    job_yaml: bytes,
     metadata: TrialMetadata,
     strategy: str,
     stop,
@@ -40,14 +40,14 @@ def run_optimization(
 
         # Harbor lets the agent experiment locally, then runs the task's
         # verifier to judge the final submission on the common objective.
-        harbor.write_optimization_job(root, settings)
+        harbor.write_optimization_job(root, job_yaml)
         harbor.execute_race_trial(
             root, metadata, stop_requested=lambda: parallel.cancellation_requested(stop),
         )
 
         # Preserve unsuccessful trials too, so later planners can learn from them.
         metadata["score"] = read_optimization(metadata)
-        return tarball.package_trial(root, metadata), metadata
+        return harbor.package_trial(root, metadata), metadata
 
 
 # Harbor task and prompt
@@ -67,9 +67,9 @@ def build_optimization(
         tests/               original trusted verifier
         solution/            original reference solution, when present
     """
-    snapshot.extract_task(incumbent, root)
-    # The source instruction is for standalone Harbor runs. Give this worker
-    # one role and let the workspace define the project-specific procedures.
+    # The snapshot supplies shared inputs. This prompt completes the task for
+    # one worker, and run_optimization adds its job.yaml before execution.
+    snapshot.extract_inputs(incumbent, root)
     target = (
         f"The verified starting score is {parent_score}."
         if parent_score is not None else "There is no verified starting score yet."
