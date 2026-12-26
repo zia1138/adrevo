@@ -160,7 +160,7 @@ def package_job(root: Path, metadata: JobMetadata) -> bytes:
     return files.pack(root)
 
 
-def _run_harbor(root: Path, metadata: JobMetadata, stop) -> None:
+def _run_harbor(root: Path, metadata: JobMetadata, stop_signal) -> None:
     """Run Harbor and record its lifetime, including teardown after cancellation.
 
     Check the driver's stop signal before launch and while Harbor runs.
@@ -173,7 +173,7 @@ def _run_harbor(root: Path, metadata: JobMetadata, stop) -> None:
     metadata["elapsed_sec"] = 0.0
     metadata["interrupted"] = False
     metadata["exit_code"] = None
-    if parallel.cancellation_requested(stop):
+    if parallel.stop_requested(stop_signal):
         metadata["status"] = "cancelled_before_start"
         logger.info("{} | cancelled before Harbor launch", metadata["id"])
         return
@@ -188,14 +188,19 @@ def _run_harbor(root: Path, metadata: JobMetadata, stop) -> None:
     try:
         logger.info("{} | started Harbor PID {} in {}", metadata["id"], process.pid, root)
         while process.poll() is None:
-            if parallel.cancellation_requested(stop):
+            if parallel.stop_requested(stop_signal):
                 break
-            sleep(0.2)
+            sleep(0.5)
     finally:
         # Ray can leave SIGINT blocked in child processes. On POSIX, terminate()
         # sends SIGTERM, which Harbor handles as a request for graceful shutdown.
         if process.poll() is None:
             with suppress(ProcessLookupError):
+                logger.info(
+                    "{} | waiting 3 seconds before sending SIGTERM to Harbor PID {}",
+                    metadata["id"], process.pid,
+                )
+                sleep(3)
                 process.terminate()
                 metadata["interrupted"] = True
                 logger.info(
@@ -289,7 +294,7 @@ def read_result(jobs: Path, metadata: JobMetadata) -> None:
     metadata["cost_usd"] = cost if cost is not None and math.isfinite(cost) else None
 
 
-def execute(root: Path, metadata: JobMetadata, stop) -> None:
+def execute(root: Path, metadata: JobMetadata, stop_signal) -> None:
     """Run a planner, optimizer or distiller job. Return None and change two things:
 
     1. On disk, Harbor runs from the prepared task root and creates jobs/.
@@ -346,7 +351,7 @@ def execute(root: Path, metadata: JobMetadata, stop) -> None:
     try:
         # Harbor owns root/jobs/. The subprocess wrapper records timing,
         # exit code and interruption on the worker's copy of the driver record.
-        _run_harbor(root, metadata, stop)
+        _run_harbor(root, metadata, stop_signal)
         # Read the files Harbor left behind, even after a nonzero exit.
         # This fills in paths, trial identity, verification status and rewards.
         read_result(root / "jobs", metadata)

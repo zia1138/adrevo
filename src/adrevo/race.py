@@ -26,7 +26,8 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
 
     # 2. Launch independent Harbor jobs from the same checkpoint so one
     # worker's edits cannot change another worker's starting conditions.
-    stop = parallel.Cancellation.remote()
+    # Every optimizer polls this same actor while its Harbor subprocess runs.
+    stop_signal = parallel.StopSignal.remote()
     jobs = []
     try:
         jobs_and_strategies = zip(tier.job_yaml_paths(), strategies, strict=True)
@@ -38,7 +39,7 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
                 job_yaml=job_yaml_path.read_bytes(),
                 metadata=metadata,
                 strategy=strategy,
-                stop=stop,
+                stop_signal=stop_signal,
             )
             jobs.append(job)
             logger.info("{} | submitted slot {} with {}", metadata["id"], slot, job_yaml_path.name)
@@ -50,20 +51,21 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
             "Waiting for {} optimizers | deadline in {}s | stop policy {}",
             len(jobs), tier.race_seconds, tier.stop_policy,
         )
-        reason = wait_for_winner(jobs, tier, archive.incumbent_score)
+        reason = wait_for_race_end(jobs, tier, archive.incumbent_score)
         logger.info("Optimizer monitoring ended | {}", reason)
     except KeyboardInterrupt:
         logger.info("Interrupt received during race | stopping outstanding optimizers")
         raise
     finally:
-        # Even a partial launch must stop and drain. Signal the optimizers
-        # before fetching tarballs so transfers cannot delay cancellation.
+        # Once monitoring ends (including grace expiry or Ctrl-C), set the
+        # shared flag. Each worker shuts down its own Harbor subprocess.
         try:
             logger.info("Sending the race stop signal through Ray")
-            parallel.request_stop(stop)
+            parallel.request_stop(stop_signal)
         finally:
+            # Collect even after a partial launch or an interrupted stop request.
             logger.info("Waiting for optimizer cleanup and collecting {} jobs", len(jobs))
-            completed = archive.save_jobs(parallel.collect_jobs(jobs, stop))
+            completed = archive.save_jobs(parallel.collect_jobs(jobs, stop_signal))
             logger.info("Finished collecting {} optimizer jobs", len(completed))
 
     # 4. Rank all verified, reusable submissions after teardown. The first
@@ -83,8 +85,12 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
     }
 
 
-def wait_for_winner(jobs: list, tier: Tier, incumbent_score: float | None) -> str:
-    """Watch only metadata. The caller handles cancellation, saving and ranking."""
+def wait_for_race_end(jobs: list, tier: Tier, incumbent_score: float | None) -> str:
+    """Return the reason to stop monitoring. race() then signals the workers.
+
+    The first improvement can shorten the deadline. Later improvements never
+    extend it. The driver selects the winner after collecting all results.
+    """
     pending = [metadata_ref for _, metadata_ref in jobs]
     deadline = monotonic() + tier.race_seconds
     reason = "deadline"

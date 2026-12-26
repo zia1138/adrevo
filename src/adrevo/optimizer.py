@@ -26,7 +26,7 @@ def run_optimizer(
     job_yaml: bytes,
     metadata: JobMetadata,
     strategy: str,
-    stop,
+    stop_signal,
 ) -> tuple[bytes, JobMetadata]:
     """Only a verified implementation with a collected application can seed a race."""
     # Retain the assigned text even if the worker stops before recording findings.
@@ -41,7 +41,7 @@ def run_optimizer(
         # Harbor writes root/jobs/<job>/<trial>/. execute updates
         # metadata in place with the paths, trial UUID, rewards and artifact
         # check, including any verified result that survived cancellation.
-        harbor.execute(root, metadata, stop)
+        harbor.execute(root, metadata, stop_signal)
 
         # Score the returned evidence before package_job writes metadata to
         # disk. Preserve unsuccessful jobs too, so later planners can learn.

@@ -33,12 +33,12 @@ def plan(archive: Archive, tier: Tier) -> tuple[str, list[str]]:
         {"worker_id": slot, "job_yaml_name": path.name, **harbor.describe_agent(path.read_bytes())}
         for slot, path in enumerate(tier.job_yaml_paths())
     ]
-    stop = parallel.Cancellation.remote()
+    stop_signal = parallel.StopSignal.remote()
     job = run_planner.remote(
         archive.incumbent, history, job_yaml=job_yaml_path.read_bytes(),
-        metadata=metadata, workers=workers, stop=stop,
+        metadata=metadata, workers=workers, stop_signal=stop_signal,
     )
-    [record] = archive.save_jobs(parallel.collect_jobs([job], stop))
+    [record] = archive.save_jobs(parallel.collect_jobs([job], stop_signal))
     strategies = read_planner(archive.job_path(record["id"]), record, len(workers))
     logger.info("{} | validated {} strategies", record["id"], len(strategies))
     return record["id"], strategies
@@ -47,14 +47,14 @@ def plan(archive: Archive, tier: Tier) -> tuple[str, list[str]]:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_planner(
     incumbent: bytes, history: bytes, *, job_yaml: bytes,
-    metadata: JobMetadata, workers: list[dict], stop,
+    metadata: JobMetadata, workers: list[dict], stop_signal,
 ) -> tuple[bytes, JobMetadata]:
     """Keep the whole job for replay, including any malformed portfolio."""
     with harbor.temp_dir(prefix="adrevo-planner-") as root:
         build_planner(root, incumbent, history, job_yaml, workers, metadata.get("parent_score"))
         # Harbor adds root/jobs/. execute fills metadata with the trial UUID,
         # reward and artifact path that read_planner uses to find output/0.md, etc.
-        harbor.execute(root, metadata, stop)
+        harbor.execute(root, metadata, stop_signal)
         return harbor.package_job(root, metadata), metadata
 
 
