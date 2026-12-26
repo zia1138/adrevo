@@ -48,6 +48,7 @@ from harbor.models.task.config import TaskConfig
 from harbor.models.trial.result import TrialResult
 
 from adrevo import files
+from adrevo.archive import INSTRUCTION_PATHS
 from adrevo.records import JobMetadata
 
 
@@ -60,10 +61,16 @@ def validate_task(root: Path) -> None:
         if not (root / name).is_file():
             raise ValueError(f"Missing base task file {root / name}")
 
-    for name in ("AGENTS.md", "PLANNER.md", "DISTILLER.md"):
-        guide = root / "environment/app" / name
-        if guide.is_symlink() or not guide.is_file() or not guide.read_text().strip():
-            raise ValueError(f"Provide a nonempty guide at {guide}")
+    app = root / "environment/app"
+    for name in INSTRUCTION_PATHS:
+        instruction = app / name
+        if instruction.is_symlink() or not instruction.is_file() or not instruction.read_text().strip():
+            raise ValueError(f"Provide a nonempty instruction file at {instruction}")
+
+    # Optimizers can create the first knowledge file during the search.
+    knowledge = app / "KNOWLEDGE.md"
+    if knowledge.is_symlink() or (knowledge.exists() and not knowledge.is_file()):
+        raise ValueError(f"Expected an optional regular file at {knowledge}")
 
     # Promotion requires Harbor to collect the /app application.
     path = root / "task.toml"

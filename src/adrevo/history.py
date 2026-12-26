@@ -1,4 +1,4 @@
-"""Prepare annotated copies of optimizer notebooks for planning and distillation."""
+"""Prepare annotated copies of optimizer knowledge for planning and distillation."""
 
 import shutil
 from pathlib import Path
@@ -13,9 +13,9 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
 
     Follow one optimizer's notes from the archived job into the next task:
 
-        Inside the source job    jobs/<job>/<trial>/artifacts/app/AGENTS.md
-        In the history tarball   <adrevo-job-id>/AGENTS.md
-        In the next container    /app/history/<adrevo-job-id>/AGENTS.md
+        Inside the source job    jobs/<job>/<trial>/artifacts/app/KNOWLEDGE.md
+        In the history tarball   <adrevo-job-id>/KNOWLEDGE.md
+        In the next container    /app/history/<adrevo-job-id>/KNOWLEDGE.md
 
     The driver appends the assignment and outcome to the temporary copy
     before packing it. The planner or distiller adds the history/ prefix
@@ -28,7 +28,7 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
                 folder = root / job_id
                 folder.mkdir()
                 if record.get("trial_artifacts"):
-                    # environment/app/AGENTS.md would give us the notes the
+                    # environment/app/KNOWLEDGE.md would give us the notes the
                     # optimizer started with. We want its final observations.
                     files.copy(
                         source=archive.job_path(job_id),
@@ -80,11 +80,11 @@ def append_verified_outcome(folder: Path, record: JobMetadata) -> None:
     elif valid == 1 and not record.get("app_artifacts_valid"):
         lines.append("- No usable /app artifacts were collected.")
 
-    notebook = folder / "AGENTS.md"
-    if notebook.is_dir():
+    knowledge = folder / "KNOWLEDGE.md"
+    if knowledge.is_dir():
         # A malformed submission must not prevent learning from the other workers.
-        shutil.rmtree(notebook)
-    notes = notebook.read_text(errors="replace") if notebook.exists() else ""
+        shutil.rmtree(knowledge)
+    notes = knowledge.read_text(errors="replace") if knowledge.exists() else ""
     if notes:
         lines[:0] = [notes, "", "---", ""]
-    notebook.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    knowledge.write_text("\n".join(lines) + "\n", encoding="utf-8")

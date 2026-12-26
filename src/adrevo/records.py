@@ -79,5 +79,5 @@ class RaceSummary(TypedDict):
     stagnation_step: NotRequired[int]  # One-based position in the tier's on_stagnation sequence.
     # Destination tier, distillation scope and whether to restore starter code.
     transition: NotRequired[dict[str, str | bool]]
-    # Adrevo ID of the distillation job that installed AGENTS.md after this race.
+    # Adrevo ID of the distillation job that installed KNOWLEDGE.md after this race.
     distillation_id: NotRequired[str]

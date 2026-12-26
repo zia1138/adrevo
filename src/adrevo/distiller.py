@@ -1,6 +1,6 @@
 """Consolidate optimizer knowledge without modifying any archived application.
 
-Both scopes use the same Harbor task. Only the set of notebooks changes.
+Both scopes use the same Harbor task. Only the selected races change.
 The incumbent supplies the current code, even when a restart will follow.
 """
 
@@ -40,11 +40,11 @@ def run_distiller(
     incumbent: bytes, history: bytes,
     *, job_yaml: bytes, metadata: JobMetadata,
 ) -> tuple[bytes, JobMetadata]:
-    """Archive the full application. Only output/AGENTS.md can update the incumbent."""
+    """Archive the full application. Only output/KNOWLEDGE.md can update the incumbent."""
     with harbor.temp_dir(prefix="adrevo-distill-") as root:
         build_distiller(root, incumbent, history, job_yaml)
         # Harbor adds root/jobs/. execute records the trial paths and reward
-        # in metadata so the driver can locate and validate output/AGENTS.md.
+        # in metadata so the driver can locate and validate output/KNOWLEDGE.md.
         harbor.execute(root, metadata)
         return harbor.package_job(root, metadata), metadata
 
@@ -53,16 +53,15 @@ def build_distiller(root: Path, incumbent: bytes, history: bytes, job_yaml: byte
     """Stage the selected evidence alongside the current code before any restart.
 
     Before Harbor, the worker restores the incumbent and adds history/ and
-    an empty output/ to its private environment/app/. Three guides have
-    different roles during distillation:
+    an empty output/ to its private environment/app/. The distiller reads:
 
-        /app/DISTILLER.md                 how to consolidate evidence
-        /app/AGENTS.md                    current optimizer guide
-        /app/history/<job-id>/AGENTS.md   submitted notes plus verified outcome
+        /app/OBJECTIVE.md                   fixed optimization requirements
+        /app/DISTILLER.md                   how to consolidate evidence
+        /app/KNOWLEDGE.md                   current findings, if present
+        /app/history/<job-id>/KNOWLEDGE.md  submitted notes plus verified outcome
 
-    The agent writes /app/output/AGENTS.md. After Harbor, the driver reads
-    jobs/<job>/<trial>/artifacts/app/output/AGENTS.md from the archived job.
-    The original environment/app/AGENTS.md remains available for comparison.
+    The driver reads the replacement from the archived job at
+    jobs/<job>/<trial>/artifacts/app/output/KNOWLEDGE.md.
     """
     files.copy(source=incumbent, source_dir=Path("."), destination=root)
     app = root / "environment/app"
@@ -73,15 +72,15 @@ def build_distiller(root: Path, incumbent: bytes, history: bytes, job_yaml: byte
 
     (root / "instruction.md").write_text("""You are the distiller. Follow /app/DISTILLER.md.
 
-Read the current implementation and /app/AGENTS.md for context. The optimization
-instructions in AGENTS.md apply to optimizers only. Do not implement changes or
-run the evaluator. Treat the application and history as read-only evidence.
+Read /app/OBJECTIVE.md for the fixed requirements. Inspect the implementation
+and read /app/KNOWLEDGE.md if present. Do not implement changes or run the
+evaluator. Treat the application and history as read-only evidence.
 
-Review /app/history/<job-id>/AGENTS.md for each optimizer. Adrevo appends
+Review /app/history/<job-id>/KNOWLEDGE.md for each optimizer. Adrevo appends
 the final Verified outcome section. Distinguish verified findings from hypotheses.
 Interruption without a verified score gives no verdict on a strategy.
 
-Write a complete replacement guide to /app/output/AGENTS.md. Preserve the
-objective, constraints, evaluation procedure, stopping criterion and submission
-requirements. Include useful findings for continuing or restarting the search.
+Write a complete, nonempty /app/output/KNOWLEDGE.md. Retain useful prior
+findings and include evidence for continuing or restarting the search.
+Keep the objective and evaluation instructions in OBJECTIVE.md unchanged.
 """)

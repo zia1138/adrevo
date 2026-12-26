@@ -26,7 +26,7 @@ def get_adrevo_config() -> AdrevoConfig:
                 race_seconds=600,
                 grace_seconds=60,
                 on_progress=Transition("explore"),
-                # Try fresh guidance on the same code before changing workers.
+                # Try fresh knowledge on the same code before changing workers.
                 on_stagnation=(
                     Transition("explore", distill="race"),
                     Transition("develop", distill="race"),

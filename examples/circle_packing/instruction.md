@@ -1,8 +1,8 @@
 Improve the implementation in /app.
 
-Read /app/AGENTS.md first. Follow its objective, constraints, evaluation
-procedure, stopping criterion and submission requirements. Use its accumulated
-findings to guide your experiments. There is no verified starting score yet.
+Read /app/OBJECTIVE.md first. Follow its constraints, evaluation procedure,
+stopping criterion and submission requirements. Read /app/KNOWLEDGE.md if
+present and use prior findings to plan your experiments. There is no verified starting score yet.
 
 ## Suggested strategy
 
@@ -17,9 +17,8 @@ valid implementation. Stop experimenting as soon as the project's stopping
 criterion is met, even if the suggested strategy has more steps. Keep the
 evaluation criteria fixed. Harbor independently verifies the submission.
 
-Maintain /app/AGENTS.md as you work. Preserve the project definition, including
-constraints, evaluation steps, stopping criterion and submission requirements.
-Update the research notes with measured results, unsuccessful approaches,
-limitations and promising next steps. Distinguish observations from hypotheses
-and keep the guide concise. Leave PLANNER.md and DISTILLER.md unchanged.
+Create or update /app/KNOWLEDGE.md as you work. Record measured results,
+unsuccessful approaches, limitations and promising next steps. Distinguish
+observations from hypotheses and keep the notes concise.
+Leave OBJECTIVE.md, PLANNER.md and DISTILLER.md unchanged.
 The history/ and output/ directories are reserved for Adrevo.

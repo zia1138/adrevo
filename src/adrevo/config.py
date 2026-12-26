@@ -15,13 +15,13 @@ class Assignment:
 
 @dataclass(frozen=True)
 class Transition:
-    """Choose the next worker group and independently update guidance or code."""
+    """Choose the next worker group and independently update knowledge or code."""
 
     tier: str  # Next tier by name. Use the current name to stay in this tier.
-    # Consolidate optimization notebooks from the latest race or all completed
+    # Consolidate optimizer findings from the latest race or all completed
     # races, including earlier tiers and runs before a restart. "none" skips it.
     distill: Literal["none", "race", "history"] = "none"
-    # Restore the starter code and clear its score, keeping the latest AGENTS.md.
+    # Restore the starter code and clear its score, keeping the latest KNOWLEDGE.md.
     restart: bool = False
 
 

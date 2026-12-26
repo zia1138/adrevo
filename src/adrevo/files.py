@@ -1,11 +1,11 @@
 """Copy selected files between directories, snapshots and archived Harbor jobs.
 
-Follow one file through a job. The paths on either side of the container
+Follow an existing knowledge file through a job. The paths on either side of the container
 are relative to the same temporary task root on the Ray worker.
 
-    Before Harbor    environment/app/AGENTS.md
-    In the container /app/AGENTS.md
-    After Harbor     jobs/<job>/<trial>/artifacts/app/AGENTS.md
+    Before Harbor    environment/app/KNOWLEDGE.md
+    In the container /app/KNOWLEDGE.md
+    After Harbor     jobs/<job>/<trial>/artifacts/app/KNOWLEDGE.md
 
 The input and collected copy coexist in the archived job. A snapshot
 contains only reusable task inputs. See harbor.py for the full job layout.
@@ -81,10 +81,10 @@ def copy(
     relative to its root. Use Path(".") to start at the root itself.
 
     Example with source_dir=Path("environment/app"), destination=Path("notes")
-    and include=("AGENTS.md", "skills"):
+    and include=("KNOWLEDGE.md", "skills"):
 
         Source before and after                 Destination after
-        environment/app/AGENTS.md               notes/AGENTS.md
+        environment/app/KNOWLEDGE.md            notes/KNOWLEDGE.md
         environment/app/skills/packing.md       notes/skills/packing.md
         environment/app/main.py                 (omitted)
 

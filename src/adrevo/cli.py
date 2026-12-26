@@ -185,7 +185,7 @@ def run(
         help="Enable Ray debugging. Forward ADREVO_DEBUG_DIR to keep worker temp directories.",
     ),
 ) -> None:
-    """Maximize a Harbor reward through tiered races and AGENTS.md distillation."""
+    """Maximize a Harbor reward through tiered races and KNOWLEDGE.md distillation."""
     if not docker_is_available():
         typer.echo("Error: Could not connect to the Docker daemon.", err=True)
         raise typer.Exit(code=1)        

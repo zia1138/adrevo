@@ -26,9 +26,9 @@ from adrevo.records import JobKind, JobMetadata, RaceSummary
 
 
 # These files travel independently of the implementation on restart or distillation.
-# A future skills directory can be included here.
-KNOWLEDGE_PATHS = ("AGENTS.md",)
-ROLE_GUIDES = ("PLANNER.md", "DISTILLER.md")
+KNOWLEDGE_PATHS = ("KNOWLEDGE.md",)
+# All roles share the same project instructions throughout the search.
+INSTRUCTION_PATHS = ("OBJECTIVE.md", "PLANNER.md", "DISTILLER.md")
 
 
 def _clear_job_files(app: Path) -> None:
@@ -144,9 +144,9 @@ class Archive:
             root = Path(directory)
             files.copy(source=self.incumbent, source_dir=Path("."), destination=root)
             app = root / "environment/app"
-            guide = app / "AGENTS.md"
-            previous_guide = guide.read_bytes()
-            roles = {name: (app / name).read_bytes() for name in ROLE_GUIDES}
+            instructions = {name: (app / name).read_bytes() for name in INSTRUCTION_PATHS}
+            knowledge = app / "KNOWLEDGE.md"
+            previous_knowledge = knowledge.read_bytes() if knowledge.is_file() else None
 
             # Replace the whole app so files deleted by the optimizer stay deleted.
             files.remove(app)
@@ -159,14 +159,17 @@ class Archive:
             if not any(app.iterdir()):
                 raise ValueError(f"Missing /app artifacts in {metadata['id']}")
 
-            # Only the optimizer's notebook evolves. Preserve the project-owned
-            # role guides and recover the previous notebook if the winner omitted it.
-            for name, contents in roles.items():
+            # Keep project instructions fixed even if the optimizer changed them.
+            for name, contents in instructions.items():
                 files.remove(app / name)
                 (app / name).write_bytes(contents)
-            if not guide.is_file() or not guide.read_text(errors="ignore").strip():
-                files.remove(guide)
-                guide.write_bytes(previous_guide)
+
+            # A fresh task may have no knowledge yet. A missing or blank submission
+            # should never discard findings accumulated in earlier races.
+            if not knowledge.is_file() or not knowledge.read_text(errors="ignore").strip():
+                files.remove(knowledge)
+                if previous_knowledge is not None:
+                    knowledge.write_bytes(previous_knowledge)
             self.incumbent = files.pack(root)
 
         self.incumbent_id = job_id
@@ -178,11 +181,11 @@ class Archive:
     def reset_implementation(self) -> None:
         """Carry the latest knowledge into a fresh copy of the starter code.
 
-        Incumbent environment/app/AGENTS.md -> <temp>/AGENTS.md
-        <temp>/AGENTS.md -> new incumbent environment/app/AGENTS.md
+        Incumbent environment/app/KNOWLEDGE.md -> <temp>/KNOWLEDGE.md
+        <temp>/KNOWLEDGE.md -> new incumbent environment/app/KNOWLEDGE.md
 
         The second copy starts from self.initial. This preserves the latest
-        guide even if distillation changed it after the last scored job.
+        knowledge even if distillation changed it after the last scored job.
         """
         with TemporaryDirectory() as directory:
             knowledge = Path(directory)
@@ -199,11 +202,11 @@ class Archive:
     def replace_knowledge(self, job_id: str) -> None:
         """Install the distiller's deliverable while retaining the scored code.
 
-        Within the archived job, artifacts/app/AGENTS.md is the collected
-        project guide. The requested replacement is one directory deeper:
+        Within the archived job, artifacts/app/KNOWLEDGE.md holds the agent's copy of
+        the prior knowledge, if present. The requested replacement is one directory deeper:
 
-            artifacts/app/output/AGENTS.md -> <temp>/output/AGENTS.md
-            <temp>/output/AGENTS.md -> incumbent environment/app/AGENTS.md
+            artifacts/app/output/KNOWLEDGE.md -> <temp>/output/KNOWLEDGE.md
+            <temp>/output/KNOWLEDGE.md -> incumbent environment/app/KNOWLEDGE.md
 
         Validate the temporary copy before building the new snapshot.
         """
@@ -211,8 +214,7 @@ class Archive:
         if record["kind"] != "distiller" or (record.get("rewards") or {}).get("reward") != 1:
             raise ValueError(f"Unverified distillation: {job_id}")
 
-        # Validate the required index before replacing any knowledge. Only
-        # designated paths can cross from the output directory into the task.
+        # Only selected files from output/ may enter the next task.
         with TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             files.copy(
@@ -221,15 +223,15 @@ class Archive:
                 destination=output,
                 include=KNOWLEDGE_PATHS,
             )
-            index = output / "AGENTS.md"
-            if not index.is_file() or not index.read_text().strip():
-                raise ValueError(f"Missing or blank AGENTS.md in {job_id}")
+            knowledge = output / "KNOWLEDGE.md"
+            if not knowledge.is_file() or not knowledge.read_text().strip():
+                raise ValueError(f"Missing or blank KNOWLEDGE.md in {job_id}")
             self.incumbent = self._with_knowledge(self.incumbent, output)
         self.race_history[-1]["distillation_id"] = job_id
 
     @staticmethod
     def _with_knowledge(snapshot: bytes, source: Path) -> bytes:
-        """Install source/AGENTS.md at environment/app/AGENTS.md in a new snapshot.
+        """Install source/KNOWLEDGE.md at environment/app/KNOWLEDGE.md in a new snapshot.
 
         The snapshot supplies the code and verifier. On restart it contains
         starter code, while after distillation it contains the current incumbent.

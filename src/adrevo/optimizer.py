@@ -1,7 +1,7 @@
 """Optimize the benchmark and score the collected implementation.
 
 The original Dockerfile installs environment/app/ at /app. The worker starts
-from a task snapshot that already includes any distilled AGENTS.md. The
+from a task snapshot that already includes any distilled KNOWLEDGE.md. The
 prompt includes the assigned strategy and any verified starting score.
 The race driver in race.py submits workers and selects the winner.
 
@@ -29,10 +29,10 @@ def run_optimizer(
     stop,
 ) -> tuple[bytes, JobMetadata]:
     """Only a verified implementation with a collected application can seed a race."""
-    # Retain the assigned text even if the worker stops before writing a notebook.
+    # Retain the assigned text even if the worker stops before recording findings.
     metadata["strategy"] = strategy
     with harbor.temp_dir(prefix="adrevo-optimize-") as root:
-        # Every worker sees the same code and guidance but its own strategy.
+        # Every worker sees the same code and knowledge but its own strategy.
         build_optimizer(
             root, incumbent, job_yaml,
             strategy=strategy, parent_score=metadata.get("parent_score"),
@@ -68,7 +68,7 @@ def build_optimizer(
         task.toml            original benchmark configuration
         environment/
             Dockerfile       original build instructions
-            app/             incumbent code and project guide
+            app/             code, instructions and optional knowledge
         tests/               original trusted verifier
         solution/            original reference solution, when present
 
@@ -85,9 +85,9 @@ def build_optimizer(
     )
     (root / "instruction.md").write_text(f"""Improve the implementation in /app.
 
-Read /app/AGENTS.md first. Follow its objective, constraints, evaluation
-procedure, stopping criterion and submission requirements. Use its accumulated
-findings to guide your experiments. {target}
+Read /app/OBJECTIVE.md first. Follow its constraints, evaluation procedure,
+stopping criterion and submission requirements. Read /app/KNOWLEDGE.md if
+present and use prior findings to plan your experiments. {target}
 
 ## Suggested strategy
 
@@ -101,11 +101,10 @@ valid implementation. Stop experimenting as soon as the project's stopping
 criterion is met, even if the suggested strategy has more steps. Keep the
 evaluation criteria fixed. Harbor independently verifies the submission.
 
-Maintain /app/AGENTS.md as you work. Preserve the project definition, including
-constraints, evaluation steps, stopping criterion and submission requirements.
-Update the research notes with measured results, unsuccessful approaches,
-limitations and promising next steps. Distinguish observations from hypotheses
-and keep the guide concise. Leave PLANNER.md and DISTILLER.md unchanged.
+Create or update /app/KNOWLEDGE.md as you work. Record measured results,
+unsuccessful approaches, limitations and promising next steps. Distinguish
+observations from hypotheses and keep the notes concise.
+Leave OBJECTIVE.md, PLANNER.md and DISTILLER.md unchanged.
 The history/ and output/ directories are reserved for Adrevo.
 """)
 

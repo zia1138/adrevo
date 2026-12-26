@@ -20,7 +20,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         if verbose:
             print(f"Race {number}, tier {tier.name}", flush=True)
 
-        # Adopt the winning implementation and its guide. The first valid result
+        # Adopt the winning implementation and its knowledge. The first valid result
         # after a restart establishes a new baseline even below the global best.
         result = race(archive, tier)
         if result["improved"] and result["winner"] is not None:
@@ -37,7 +37,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
             result["trigger"] = "stagnation"
             result["stagnation_step"] = step
 
-        # Record the triggering race before selecting notebooks for distillation.
+        # Record the triggering race before selecting evidence for distillation.
         result["consecutive_failures"] = stagnation
         result["transition"] = asdict(action)
         archive.record_race(result)

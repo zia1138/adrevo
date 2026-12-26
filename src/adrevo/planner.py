@@ -17,7 +17,7 @@ def plan(archive: Archive, tier: Tier) -> tuple[str, list[str]]:
     """Archive the planner before routing one Markdown strategy to each slot."""
     job_yaml_path = archive.config.planner_job_yaml_path
     metadata = archive.create_metadata("planner", job_yaml_path, tier)
-    # Older findings travel in AGENTS.md. Include the last race's losing
+    # Older findings travel in KNOWLEDGE.md. Include the last race's losing
     # attempts too, even if no new implementation was promoted.
     races = archive.race_history[-1:]
     metadata["races"] = [race["number"] for race in races]
@@ -61,9 +61,10 @@ def build_planner(
     folder from the history tarball directly under environment/app/history/.
 
         Before Harbor, under root/environment/app/
-            PLANNER.md, AGENTS.md, ...       incumbent files
-            history/<job-id>/AGENTS.md       empty history/ on the first race
-            output/                          empty
+            OBJECTIVE.md, PLANNER.md           fixed instructions
+            KNOWLEDGE.md                       prior findings, if present
+            history/<job-id>/KNOWLEDGE.md      prior results, if any
+            output/                            empty
 
         After Harbor, under root/jobs/<job>/<trial>/artifacts/app/
             output/0.md, output/1.md, ...    one strategy per optimizer slot
@@ -84,10 +85,11 @@ def build_planner(
     )
     (root / "instruction.md").write_text(f"""You are the planner. Follow /app/PLANNER.md.
 
-Read /app/AGENTS.md for the optimization objective and accumulated knowledge.
+Read /app/OBJECTIVE.md for the goal and constraints.
 Its implementation and evaluation instructions apply to optimizers only.
-Inspect /app and the prior race's notes in /app/history/ if present. Treat them
-as read-only evidence. Do not implement changes or run the evaluator. {target}
+Inspect the implementation, /app/KNOWLEDGE.md if present, and any prior
+race results in /app/history/. Treat these inputs as read-only evidence.
+Do not implement changes or run the evaluator. {target}
 
 Plan {len(workers)} complementary strategies for these optimizer slots:
 {json.dumps(workers, indent=2)}

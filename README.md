@@ -1,6 +1,6 @@
 # adrevo <a href="https://zia1138.github.io/adrevo"><img src="docs/adrevo.png" align="right" alt="adrevo" /></a>
 
-Adrevo searches for better implementations of a Harbor task. Ray runs jobs in parallel. A Python driver chooses which workers run next, when to distill guidance and when to restart. Harbor handles every agent call, including planning and distillation.
+Adrevo searches for better implementations of a Harbor task. Ray runs jobs in parallel. A Python driver chooses which workers run next, when to distill knowledge and when to restart. Harbor handles every agent call, including planning and distillation.
 
 > Experimental software for research and algorithm development.
 
@@ -25,13 +25,13 @@ uv run adrevo run examples/circle_packing --config config.py --verbose
 
 Each job starts from the same kind of snapshot. The project supplies one Dockerfile, one `task.toml`, one benchmark verifier and an application under `environment/app/`. The worker writes the selected job YAML unchanged and generates a role-specific `instruction.md`. Harbor always collects `/app`.
 
-| Role | Project guide | What Adrevo uses from the collected application |
+| Role | Fixed instructions | What Adrevo uses from the collected application |
 | --- | --- | --- |
 | [Planner](src/adrevo/planner.py) | [PLANNER.md](examples/circle_packing/environment/app/PLANNER.md) | One nonblank `output/<worker_id>.md` per optimizer, starting at `0.md` |
-| [Optimizer](src/adrevo/optimizer.py) | [AGENTS.md](examples/circle_packing/environment/app/AGENTS.md) | Winning implementation and updated research notes |
-| [Distiller](src/adrevo/distiller.py) | [DISTILLER.md](examples/circle_packing/environment/app/DISTILLER.md) | A nonblank replacement guide in `output/AGENTS.md` |
+| [Optimizer](src/adrevo/optimizer.py) | [OBJECTIVE.md](examples/circle_packing/environment/app/OBJECTIVE.md) | Winning implementation and updated research notes |
+| [Distiller](src/adrevo/distiller.py) | [DISTILLER.md](examples/circle_packing/environment/app/DISTILLER.md) | A nonblank `output/KNOWLEDGE.md` |
 
-The planner runs once per race. Its prompt includes the starting score if known and each optimizer's slot, job filename, harness and model. It sees the previous race's annotated notebooks under `/app/history/`, empty on the first race. Only the assigned strategy goes into each optimizer's prompt. The distiller receives the history selected by the tier transition.
+The planner runs once per race. Its prompt includes the starting score if known and each optimizer's slot, job filename, harness and model. It sees the previous race's annotated findings under `/app/history/`, empty on the first race. Only the assigned strategy goes into each optimizer's prompt. The distiller receives the history selected by the tier transition.
 
 Planner and distiller jobs start with an empty `/app/output/`. Only their private copies of `tests/test.sh` are replaced by the [output verifier](src/adrevo/output_verifier.sh). Its reward of 1 means a nonempty file was found. Adrevo checks the required files after archival and stops if they are missing or blank. Only the benchmark verifier scores implementations.
 
@@ -55,11 +55,22 @@ ADREVO_DEBUG_DIR=./adrevo_debug uv run adrevo run examples/circle_packing --conf
 
 ## What evolves
 
-Put the starter application in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. Include a nonblank [AGENTS.md](examples/circle_packing/environment/app/AGENTS.md) describing the objective, constraints, evaluation steps and submission requirements. Keep research notes in the same file.
+Put the starter application in `environment/app/`. The [example Dockerfile](examples/circle_packing/environment/Dockerfile) copies it to `/app`. All three roles read the fixed objective and any accumulated knowledge.
 
-A project may include `instruction.md` for standalone Harbor runs. Adrevo excludes it from snapshots. During search each builder writes its own complete `instruction.md` for its role. All roles use the application guide for project details. Optimizers and distillers can revise the guide and are instructed to preserve the project definition.
+| File in `environment/app/` | Contents | During search |
+| --- | --- | --- |
+| [OBJECTIVE.md](examples/circle_packing/environment/app/OBJECTIVE.md) | Goal, constraints, evaluation procedure, stopping criterion and submission requirements | Required, fixed |
+| [PLANNER.md](examples/circle_packing/environment/app/PLANNER.md) | How to choose complementary strategies | Required, fixed |
+| [DISTILLER.md](examples/circle_packing/environment/app/DISTILLER.md) | How to consolidate evidence | Required, fixed |
+| [KNOWLEDGE.md](examples/circle_packing/environment/app/KNOWLEDGE.md) | Findings, hypotheses and unsuccessful approaches | Optional at startup, evolves |
 
-Include nonblank `PLANNER.md` and `DISTILLER.md` alongside `AGENTS.md`. Adrevo preserves these two role guides during promotion. The names `/app/history/` and `/app/output/` are reserved. Adrevo removes them from reusable snapshots while keeping raw job archives intact. Ensure the Dockerfile copies the whole application, the agent can write to `output/`, and Harbor collects its contents.
+Adrevo restores the three instruction files when promoting a winner. An optimizer can create `KNOWLEDGE.md` if it is missing or empty. For existing projects, move the benchmark requirements from `AGENTS.md` into `OBJECTIVE.md` and any research notes into `KNOWLEDGE.md`.
+
+Agent-specific instructions such as `AGENTS.md` and external skills are optional. Adrevo treats them like ordinary application files when they live under `/app`. To keep external skills fixed across promotions, install them outside `/app` in a location your agent supports.
+
+A project may include `instruction.md` for standalone Harbor runs. Adrevo excludes it from snapshots and generates a request for each job.
+
+The names `/app/history/` and `/app/output/` are reserved. Adrevo removes them from reusable snapshots while keeping raw job archives intact. Ensure the Dockerfile copies the whole application, the agent can write to `output/`, and Harbor collects its contents.
 
 Declare the application in the benchmark's `task.toml` so each job collects it at `artifacts/app/`.
 
@@ -97,7 +108,7 @@ Here the first miss distills the latest race and stays in `explore`. A second co
 - **Progress** means a strictly better incumbent or the first valid result after a fresh start. The driver promotes the winning implementation, resets the stagnation count and takes `on_progress`. A tier can return to cheaper workers when progress resumes.
 - **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress or a tier change resets the count. To wait one race before intervening, put a transition to the same tier with no other actions first.
 - **Distillation** follows selection. Set `distill="race"` for the latest race or `distill="history"` for all completed races across tiers and restarts. The default `"none"` skips distillation. It can run on either progress or stagnation.
-- **Restart** restores the starter implementation and clears its score. It carries the current project guide into the starter application. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
+- **Restart** restores the starter implementation and clears its score. It carries the current knowledge into the starter application. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
 
 The driver records the failure count and selected transition in `search.json`. The final race still executes any configured transition, including a paid distillation. `max_races` caps optimization races only.
 
@@ -165,25 +176,26 @@ From that directory, `harbor run -c job.yaml` replays the task under a fresh job
 
 ## Automatic distillation
 
-Optimization agents maintain `/app/AGENTS.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. If a winning worker omits or empties the guide, promotion retains the previous guide in the new snapshot. This fallback leaves the score and archived submission unchanged.
+Optimization agents maintain `/app/KNOWLEDGE.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. If a winning worker omits or empties the file, promotion retains any previous knowledge in the new snapshot. This fallback leaves the score and archived submission unchanged.
 
 The [distiller](src/adrevo/distiller.py) receives the current implementation and a temporary copy of each selected optimizer's knowledge.
 
 ```text
 /app/
-├── AGENTS.md
+├── OBJECTIVE.md
+├── KNOWLEDGE.md                  optional
 ├── PLANNER.md
 ├── DISTILLER.md
 ├── main.py
 ├── output/
 └── history/
-    ├── 000042-optimizer/AGENTS.md
-    └── 000043-optimizer/AGENTS.md
+    ├── 000042-optimizer/KNOWLEDGE.md
+    └── 000043-optimizer/KNOWLEDGE.md
 ```
 
-Only these history copies receive an outcome summary from Adrevo. It includes the assigned strategy, starting score, job status and any verified result. If the worker supplied no notebook, the summary stands alone. Interrupted jobs without a verified result provide no verdict on the strategy. The driver always ranks implementations using verifier metadata.
+Only these history copies receive an outcome summary from Adrevo. It includes the assigned strategy, starting score, job status and any verified result. If the worker supplied no knowledge file, the summary stands alone. Interrupted jobs without a verified result provide no verdict on the strategy. The driver always ranks implementations using verifier metadata.
 
-The distiller reconciles findings, removes obsolete advice and writes concise guidance for continuing or restarting. Harbor collects the full `/app` including `output/`. Only designated knowledge files (currently a required nonblank `AGENTS.md`) replace their counterparts in the incumbent. Its implementation and score stay in place. The archived jobs and `best.tar.gz` remain unchanged.
+The distiller reconciles findings, removes obsolete advice and writes concise findings for continuing or restarting. Harbor collects the full `/app` including `output/`. Only designated knowledge files (currently a required nonblank `output/KNOWLEDGE.md`) replace their counterparts in the incumbent. Its implementation and score stay in place. The archived jobs and `best.tar.gz` remain unchanged.
 
 ## Read the implementation
 
@@ -202,7 +214,7 @@ Each Ray worker returns two references, one for the job tarball and one for its 
 
 All three roles use `archive.save_jobs(parallel.collect_jobs(jobs))`. The [parallel module](src/adrevo/parallel.py) coordinates cancellation and retrieves Ray results in submission order. The archive writes each tarball unchanged, registers its metadata in `job_history` and appends the batch to `jobs.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
-The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The archive builds snapshots in `save_initial()`, `promote()`, `reset_implementation()` and `replace_knowledge()`. Planners and optimizers receive the same snapshot, including the current `AGENTS.md`. The planner and distiller also receive a [history tarball](src/adrevo/history.py). It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
+The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The archive builds snapshots in `save_initial()`, `promote()`, `reset_implementation()` and `replace_knowledge()`. Planners and optimizers receive the same snapshot, including any current `KNOWLEDGE.md`. The planner and distiller also receive a [history tarball](src/adrevo/history.py). It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
 
 With Ray initialized, call the Python entry point using your project configuration.
 
