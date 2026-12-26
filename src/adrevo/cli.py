@@ -15,6 +15,7 @@ import yaml
 
 import docker
 from docker.errors import DockerException
+from loguru import logger
 
 from adrevo import harbor
 from adrevo.config import AdrevoConfig, Transition
@@ -153,7 +154,9 @@ def _ray_session(address: str | None, debug: bool):
     if debug_dir := os.environ.get("ADREVO_DEBUG_DIR"):
         env_vars["ADREVO_DEBUG_DIR"] = str(Path(debug_dir).resolve())
     runtime_env = {"env_vars": env_vars} if env_vars else None
+    logger.info("Connecting to Ray")
     ray.init(address=address, runtime_env=runtime_env)
+    logger.info("Ray connected")
     # Give SIGTERM the same stack unwinding as Ctrl-C so active batches can
     # signal Harbor and archive the results before Ray disconnects.
     previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -161,7 +164,9 @@ def _ray_session(address: str | None, debug: bool):
         yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+        logger.info("Closing Ray session")
         ray.shutdown()
+        logger.info("Ray session closed")
 
 
 @app.command()
@@ -176,7 +181,7 @@ def run(
     results_dir: Path | None = typer.Option(
         None, help="Base directory for results, grouped by task name."
     ),
-    verbose: bool = typer.Option(False, help="Show race outcomes and distillation progress."),
+    verbose: bool = typer.Option(False, help="Also show configured jobs and tier budgets."),
     ray_address: str | None = typer.Option(None, help="Ray cluster address."),
     ray_ip: str | None = typer.Option(None, help="Ray Client host."),
     ray_port: int = typer.Option(10001, min=1, max=65535),
@@ -186,9 +191,10 @@ def run(
     ),
 ) -> None:
     """Maximize a Harbor reward through tiered races and KNOWLEDGE.md distillation."""
+    logger.info("Checking Docker and loading the project at {}", task_dir)
     if not docker_is_available():
         typer.echo("Error: Could not connect to the Docker daemon.", err=True)
-        raise typer.Exit(code=1)        
+        raise typer.Exit(code=1)
     settings = _load_project_config(task_dir, config, non_interactive)
     if races is not None:
         settings.max_races = races
@@ -206,6 +212,7 @@ def run(
     # Check the benchmark and all jobs selected by the CLI overrides before
     # connecting to Ray or creating the run directory.
     try:
+        logger.info("Validating the Harbor task and job YAMLs for {}", settings.task)
         validate_search(settings)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise typer.BadParameter(f"Cannot start search. {exc}") from exc

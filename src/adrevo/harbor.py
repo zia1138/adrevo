@@ -46,6 +46,7 @@ from harbor.models.job.config import JobConfig
 from harbor.models.task import artifacts as harbor_artifacts
 from harbor.models.task.config import TaskConfig
 from harbor.models.trial.result import TrialResult
+from loguru import logger
 
 from adrevo import files
 from adrevo.archive import INSTRUCTION_PATHS
@@ -155,6 +156,7 @@ def package_job(root: Path, metadata: JobMetadata) -> bytes:
     The metadata paths are relative to root, so they still locate the same
     files after the archived job is unpacked in a different directory.
     """
+    logger.info("{} | packaging job | status {}", metadata["id"], metadata.get("status"))
     files.write_json(root / files.JOB_METADATA, metadata)
     return files.pack(root)
 
@@ -173,6 +175,7 @@ def _run_harbor(
     metadata["exit_code"] = None
     if stop_requested is not None and stop_requested():
         metadata["status"] = "cancelled_before_start"
+        logger.info("{} | cancelled before Harbor launch", metadata["id"])
         return
     started = monotonic()
     interrupted = False
@@ -183,6 +186,7 @@ def _run_harbor(
         start_new_session=True,
     )
     try:
+        logger.info("{} | started Harbor PID {} in {}", metadata["id"], process.pid, root)
         if stop_requested is None:
             process.wait()
         else:
@@ -193,7 +197,15 @@ def _run_harbor(
             with suppress(ProcessLookupError):
                 process.send_signal(signal.SIGINT)
                 interrupted = True
+                logger.info(
+                    "{} | sent SIGINT to Harbor PID {} | waiting for teardown",
+                    metadata["id"], process.pid,
+                )
         process.wait()
+        logger.info(
+            "{} | Harbor PID {} exited with code {} after {:.1f}s",
+            metadata["id"], process.pid, process.returncode, monotonic() - started,
+        )
     metadata["elapsed_sec"] = monotonic() - started
     metadata["exit_code"] = process.returncode
     metadata["interrupted"] = interrupted
@@ -367,6 +379,10 @@ def _execute(
                 and any(p.is_file() and not p.is_symlink() for p in app.rglob("*"))
             )
     except Exception as exc:
+        logger.error(
+            "{} | Harbor execution or result processing failed ({})",
+            metadata["id"], type(exc).__name__,
+        )
         metadata["status"] = "worker_error"
         metadata["error"] = str(exc)
         metadata["rewards"] = None

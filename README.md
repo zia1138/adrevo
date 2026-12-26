@@ -21,6 +21,8 @@ The full [example configuration](examples/circle_packing/config.py) uses `job-pi
 uv run adrevo run examples/circle_packing --config config.py --verbose
 ```
 
+Loguru reports search progress at INFO by default. Follow a job ID from submission through Harbor execution and archival. During shutdown, the logs show cancellation, Harbor teardown, result collection and Ray disconnection. Use `--verbose` to also print the selected job files and tier budgets at startup.
+
 ## One Harbor task, three roles
 
 Each job starts from the same kind of snapshot. The project supplies one Dockerfile, one `task.toml`, one benchmark verifier and an application under `environment/app/`. The worker writes the selected job YAML unchanged and generates a role-specific `instruction.md`. Harbor always collects `/app`.

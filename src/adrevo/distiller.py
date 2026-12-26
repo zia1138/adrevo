@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import ray
+from loguru import logger
 
 from adrevo import files, harbor, parallel
 from adrevo.archive import Archive
@@ -24,6 +25,10 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     # The triggering race has already been recorded, including on a miss.
     races = archive.race_history[-1:] if scope == "race" else archive.race_history
     metadata["races"] = [race["number"] for race in races]
+    logger.info(
+        "{} | preparing evidence from {} races for distillation with {}",
+        metadata["id"], len(races), job_yaml_path.name,
+    )
     history = build_history(archive, races)
     job = run_distiller.remote(
         archive.incumbent, history,
@@ -31,6 +36,7 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     )
     [record] = archive.save_jobs(parallel.collect_jobs([job]))
     archive.replace_knowledge(record["id"])
+    logger.info("{} | installed updated KNOWLEDGE.md", record["id"])
 
 
 # Ray worker

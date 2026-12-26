@@ -32,6 +32,11 @@ uv run python evaluate.py
 Inspect `results.json` for `correct`, `combined_score` and any `error`. Keep
 the evaluator unchanged.
 
+## Limit Experiment Time
+
+To ensure an experiment ends within a reasonable time frame, kill the run if it exceeds
+45 seconds.
+
 ## Stopping criterion
 
 Before editing `main.py`, run both evaluation commands and record the starting

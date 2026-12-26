@@ -3,6 +3,7 @@
 from time import monotonic
 
 import ray
+from loguru import logger
 
 from adrevo import parallel
 from adrevo.archive import Archive
@@ -40,18 +41,30 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
                 stop=stop,
             )
             jobs.append(job)
+            logger.info("{} | submitted slot {} with {}", metadata["id"], slot, job_yaml_path.name)
 
         # 3. Limit compute spent after a useful result arrives. first_win
         # stops immediately, grace allows a short competition for a better
         # result, and finish keeps the original deadline.
+        logger.info(
+            "Waiting for {} optimizers | deadline in {}s | stop policy {}",
+            len(jobs), tier.race_seconds, tier.stop_policy,
+        )
         reason = wait_for_winner(jobs, tier, archive.incumbent_score)
+        logger.info("Optimizer monitoring ended | {}", reason)
+    except KeyboardInterrupt:
+        logger.info("Interrupt received during race | stopping outstanding optimizers")
+        raise
     finally:
         # Even a partial launch must stop and drain. Signal the optimizers
         # before fetching tarballs so transfers cannot delay cancellation.
         try:
+            logger.info("Sending the race stop signal through Ray")
             parallel.cancel_race(stop)
         finally:
+            logger.info("Waiting for optimizer cleanup and collecting {} jobs", len(jobs))
             completed = archive.save_jobs(parallel.collect_jobs(jobs))
+            logger.info("Finished collecting {} optimizer jobs", len(completed))
 
     # 4. Rank all verified, reusable submissions after teardown. The first
     # improvement may have triggered cancellation while a better job was
@@ -79,10 +92,15 @@ def wait_for_winner(jobs: list, tier: Tier, incumbent_score: float | None) -> st
         remaining = deadline - monotonic()
         if remaining <= 0:
             return reason
-        ready, pending = ray.wait(pending, num_returns=1, timeout=remaining)
+        # Return to Python regularly for Ctrl-C. Only the deadline ends the race on timeout.
+        ready, pending = ray.wait(pending, num_returns=1, timeout=min(remaining, 0.2))
         if not ready:
-            return reason
+            continue
         metadata: JobMetadata = ray.get(ready[0])
+        logger.info(
+            "{} | {} | score {} | {} pending",
+            metadata["id"], metadata.get("status"), metadata["score"], len(pending),
+        )
         if reason != "grace" and improves(metadata["score"], incumbent_score):
             if tier.stop_policy == "first_win":
                 return "first_win"
@@ -91,6 +109,10 @@ def wait_for_winner(jobs: list, tier: Tier, incumbent_score: float | None) -> st
                 if grace_end < deadline:
                     deadline = grace_end
                     reason = "grace"
+                    logger.info(
+                        "{} improved the incumbent | grace period {}s",
+                        metadata["id"], tier.grace_seconds,
+                    )
     return "all_finished"
 
 

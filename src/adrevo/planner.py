@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import ray
+from loguru import logger
 
 from adrevo import files, harbor, parallel
 from adrevo.archive import Archive
@@ -21,6 +22,10 @@ def plan(archive: Archive, tier: Tier) -> tuple[str, list[str]]:
     # attempts too, even if no new implementation was promoted.
     races = archive.race_history[-1:]
     metadata["races"] = [race["number"] for race in races]
+    logger.info(
+        "{} | planning for {} optimizers with {} | history races {}",
+        metadata["id"], len(tier.job_yaml_paths()), job_yaml_path.name, metadata["races"],
+    )
     history = build_history(archive, races)
 
     # Share only public capabilities. The worker index is also the filename stem.
@@ -34,6 +39,7 @@ def plan(archive: Archive, tier: Tier) -> tuple[str, list[str]]:
     )
     [record] = archive.save_jobs(parallel.collect_jobs([job]))
     strategies = read_planner(archive.job_path(record["id"]), record, len(workers))
+    logger.info("{} | validated {} strategies", record["id"], len(strategies))
     return record["id"], strategies
 
 

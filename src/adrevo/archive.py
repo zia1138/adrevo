@@ -20,6 +20,8 @@ from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from loguru import logger
+
 from adrevo import files
 from adrevo.config import AdrevoConfig, Tier
 from adrevo.records import JobKind, JobMetadata, RaceSummary
@@ -140,6 +142,7 @@ class Archive:
         if score is None:
             raise ValueError(f"Cannot promote unscored job {job_id}")
 
+        logger.info("{} | promoting verified implementation with score {}", job_id, score)
         with TemporaryDirectory() as directory:
             root = Path(directory)
             files.copy(source=self.incumbent, source_dir=Path("."), destination=root)
@@ -177,6 +180,7 @@ class Archive:
         if best_score is None or score > best_score:
             write_bytes(self.root / "best.tar.gz", self.incumbent)
             self.best_id = job_id
+            logger.info("{} | saved new global best {} to best.tar.gz", job_id, score)
 
     def reset_implementation(self) -> None:
         """Carry the latest knowledge into a fresh copy of the starter code.
@@ -298,6 +302,11 @@ class Archive:
         """
         write_bytes(self.job_path(metadata["id"]), data)
         self.job_history[metadata["id"]] = metadata
+        logger.info(
+            "{} | archived {:.2f} MiB | {} | model {} | reward {} | score {}",
+            metadata["id"], len(data) / (1024 * 1024), metadata.get("status"),
+            metadata.get("model"), (metadata.get("rewards") or {}).get("reward"), metadata["score"],
+        )
 
     def save_jobs(
         self, results: Iterable[tuple[bytes, JobMetadata]],

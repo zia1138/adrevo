@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import suppress
 
 import ray
+from loguru import logger
 
 from adrevo.records import JobMetadata
 
@@ -36,6 +37,19 @@ def cancellation_requested(stop) -> bool:
     return ray.get(stop.is_set.remote())
 
 
+def interruptible_get(ref):
+    """Return to Python every 200 ms so Ctrl-C can interrupt collection or cleanup.
+
+    A poll timeout ends only this wait. Keep waiting for the same result
+    and let KeyboardInterrupt and worker failures reach the caller.
+    """
+    while True:
+        try:
+            return ray.get(ref, timeout=0.2)
+        except ray.exceptions.GetTimeoutError:
+            continue
+
+
 def cancel_and_collect(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
     """Stop outstanding workers and recover finished peers during exceptional shutdown."""
     for _, metadata_ref in jobs:
@@ -43,9 +57,10 @@ def cancel_and_collect(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
             ray.cancel(metadata_ref, force=False)
 
     # Wait for each worker's cleanup. A cancelled task has no return value.
+    logger.info("Waiting for Ray workers to finish cancellation and return available results")
     for data_ref, metadata_ref in jobs:
         with suppress(ray.exceptions.RayError):
-            yield ray.get(data_ref), ray.get(metadata_ref)
+            yield interruptible_get(data_ref), interruptible_get(metadata_ref)
 
 
 def collect_jobs(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
@@ -53,9 +68,13 @@ def collect_jobs(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
     errors = []
     for index, (data_ref, metadata_ref) in enumerate(jobs):
         try:
-            metadata = ray.get(metadata_ref)
-            data = ray.get(data_ref)
+            metadata = interruptible_get(metadata_ref)
+            data = interruptible_get(data_ref)
         except KeyboardInterrupt:
+            logger.info(
+                "Interrupt received during collection | cancelling {} remaining jobs",
+                len(jobs) - index,
+            )
             yield from cancel_and_collect(jobs[index:])
             raise
         except ray.exceptions.RayError as exc:
