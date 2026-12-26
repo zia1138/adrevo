@@ -13,7 +13,7 @@ from pathlib import Path
 
 import ray
 
-from adrevo import files, harbor, parallel
+from adrevo import files, harbor
 from adrevo.records import JobMetadata
 
 
@@ -38,12 +38,10 @@ def run_optimizer(
             strategy=strategy, parent_score=metadata.get("parent_score"),
         )
 
-        # Harbor writes root/jobs/<job>/<trial>/. execute_race_job updates
+        # Harbor writes root/jobs/<job>/<trial>/. execute updates
         # metadata in place with the paths, trial UUID, rewards and artifact
         # check, including any verified result that survived cancellation.
-        harbor.execute_race_job(
-            root, metadata, stop_requested=lambda: parallel.cancellation_requested(stop),
-        )
+        harbor.execute(root, metadata, stop)
 
         # Score the returned evidence before package_job writes metadata to
         # disk. Preserve unsuccessful jobs too, so later planners can learn.

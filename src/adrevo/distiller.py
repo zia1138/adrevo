@@ -30,11 +30,12 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
         metadata["id"], len(races), job_yaml_path.name,
     )
     history = build_history(archive, races)
+    stop = parallel.Cancellation.remote()
     job = run_distiller.remote(
         archive.incumbent, history,
-        job_yaml=job_yaml_path.read_bytes(), metadata=metadata,
+        job_yaml=job_yaml_path.read_bytes(), metadata=metadata, stop=stop,
     )
-    [record] = archive.save_jobs(parallel.collect_jobs([job]))
+    [record] = archive.save_jobs(parallel.collect_jobs([job], stop))
     archive.replace_knowledge(record["id"])
     logger.info("{} | installed updated KNOWLEDGE.md", record["id"])
 
@@ -44,14 +45,14 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distiller(
     incumbent: bytes, history: bytes,
-    *, job_yaml: bytes, metadata: JobMetadata,
+    *, job_yaml: bytes, metadata: JobMetadata, stop,
 ) -> tuple[bytes, JobMetadata]:
     """Archive the full application. Only output/KNOWLEDGE.md can update the incumbent."""
     with harbor.temp_dir(prefix="adrevo-distill-") as root:
         build_distiller(root, incumbent, history, job_yaml)
         # Harbor adds root/jobs/. execute records the trial paths and reward
         # in metadata so the driver can locate and validate output/KNOWLEDGE.md.
-        harbor.execute(root, metadata)
+        harbor.execute(root, metadata, stop)
         return harbor.package_job(root, metadata), metadata
 
 

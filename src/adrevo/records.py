@@ -10,7 +10,7 @@ class JobMetadata(TypedDict):
     """Follow a single job from the driver to the Ray worker and back.
 
     Archive.create_metadata() assigns the Adrevo ID and input provenance.
-    On the worker, harbor.execute() or harbor.execute_race_job() mutates the
+    On the worker, harbor.execute() mutates the
     record as Harbor writes jobs/<job>/<trial>/ beneath the task root.
     The directory names locate files. The trial's result.json supplies its UUID.
 
@@ -38,7 +38,7 @@ class JobMetadata(TypedDict):
     # Populated during execution. Early failures can leave fields absent.
     elapsed_sec: NotRequired[float]  # Harbor runtime including teardown, in seconds.
     exit_code: NotRequired[int | None]  # Harbor subprocess return code, if available.
-    interrupted: NotRequired[bool]  # Worker sent SIGINT. A verified result may still exist.
+    interrupted: NotRequired[bool]  # Worker requested SIGTERM. A verified result may still exist.
     status: NotRequired[str]  # Execution outcome. "verified" can include a rejected solution.
     error: NotRequired[str]  # Exception message when status is "worker_error".
 

@@ -5,7 +5,6 @@ metadata. The driver can inspect scores before fetching large artifacts.
 """
 
 from collections.abc import Iterator
-from contextlib import suppress
 
 import ray
 from loguru import logger
@@ -15,7 +14,10 @@ from adrevo.records import JobMetadata
 
 @ray.remote(num_cpus=0)
 class Cancellation:
-    """One signal per optimization race, reachable even when workers occupy all Ray CPUs."""
+    """One stop signal per planner, distiller or group of racing optimizers.
+
+    Reserve no CPU so the driver can signal workers even when all CPUs are busy.
+    """
 
     def __init__(self):
         self.cancelled = False
@@ -27,13 +29,13 @@ class Cancellation:
         return self.cancelled
 
 
-def cancel_race(stop) -> None:
-    """Signal every optimizer before the driver starts fetching tarballs."""
-    ray.get(stop.cancel.remote())
+def request_stop(stop) -> None:
+    """Set the shared flag without cancelling the Ray tasks that return job archives."""
+    interruptible_get(stop.cancel.remote())
 
 
 def cancellation_requested(stop) -> bool:
-    """Poll the race actor from a worker while its Harbor process runs."""
+    """Check the shared flag before launching Harbor and while it runs."""
     return ray.get(stop.is_set.remote())
 
 
@@ -50,40 +52,36 @@ def interruptible_get(ref):
             continue
 
 
-def cancel_and_collect(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
-    """Stop outstanding workers and recover finished peers during exceptional shutdown."""
-    for _, metadata_ref in jobs:
-        with suppress(ray.exceptions.RayError):
-            ray.cancel(metadata_ref, force=False)
+def collect_jobs(jobs: list, stop) -> Iterator[tuple[bytes, JobMetadata]]:
+    """Yield jobs in submission order, draining the group before reporting errors.
 
-    # Wait for each worker's cleanup. A cancelled task has no return value.
-    logger.info("Waiting for Ray workers to finish cancellation and return available results")
-    for data_ref, metadata_ref in jobs:
-        with suppress(ray.exceptions.RayError):
-            yield interruptible_get(data_ref), interruptible_get(metadata_ref)
-
-
-def collect_jobs(jobs: list) -> Iterator[tuple[bytes, JobMetadata]]:
-    """Stream submitted jobs in worker order. Report failures after saving peers."""
+    On Ctrl-C, signal the workers and resume waiting for the same job. Let the
+    archive save each returned tarball before propagating the interrupt.
+    """
     errors = []
-    for index, (data_ref, metadata_ref) in enumerate(jobs):
+    interrupted = False
+    index = 0
+    while index < len(jobs):
+        data_ref, metadata_ref = jobs[index]
         try:
             metadata = interruptible_get(metadata_ref)
             data = interruptible_get(data_ref)
         except KeyboardInterrupt:
-            logger.info(
-                "Interrupt received during collection | cancelling {} remaining jobs",
-                len(jobs) - index,
-            )
-            yield from cancel_and_collect(jobs[index:])
-            raise
+            if interrupted:
+                raise
+            interrupted = True
+            logger.info("Interrupt received | stopping {} remaining jobs", len(jobs) - index)
+            request_stop(stop)
+            continue  # The worker still owns its files until teardown and packaging finish.
         except ray.exceptions.RayError as exc:
             errors.append(exc)
-            continue
+        else:
+            yield data, metadata
+            if metadata.get("status") == "worker_error":
+                errors.append(RuntimeError(f"{metadata['id']}: {metadata.get('error')}"))
+        index += 1
 
-        yield data, metadata
-        if metadata.get("status") == "worker_error":
-            errors.append(RuntimeError(f"{metadata['id']}: {metadata.get('error')}"))
-
+    if interrupted:
+        raise KeyboardInterrupt
     if errors:
         raise errors[0]

@@ -32,9 +32,8 @@ to Harbor and may be incomplete or absent after cancellation.
 import math
 import os
 import shutil
-import signal
 import subprocess
-from collections.abc import Callable, Generator
+from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -48,7 +47,7 @@ from harbor.models.task.config import TaskConfig
 from harbor.models.trial.result import TrialResult
 from loguru import logger
 
-from adrevo import files
+from adrevo import files, parallel
 from adrevo.archive import INSTRUCTION_PATHS
 from adrevo.records import JobMetadata
 
@@ -149,7 +148,7 @@ def describe_agent(job_yaml: bytes) -> dict[str, str | None]:
 def package_job(root: Path, metadata: JobMetadata) -> bytes:
     """Keep both environment/app/ and any collected artifacts/app/ for replay.
 
-    execute() and execute_race_job() update metadata in memory. This is
+    execute() updates metadata in memory. This is
     where the worker first writes that record to root/adrevo_metadata.json,
     after the optimizer has had a chance to assign a score.
 
@@ -161,10 +160,11 @@ def package_job(root: Path, metadata: JobMetadata) -> bytes:
     return files.pack(root)
 
 
-def _run_harbor(
-    root: Path, metadata: JobMetadata, stop_requested: Callable[[], bool] | None,
-) -> None:
-    """Record the Harbor process lifetime, including teardown after cancellation.
+def _run_harbor(root: Path, metadata: JobMetadata, stop) -> None:
+    """Run Harbor and record its lifetime, including teardown after cancellation.
+
+    Check the driver's stop signal before launch and while Harbor runs.
+    Return normally after teardown so the worker can archive partial output.
 
     A pre-launch cancellation sets status to "cancelled_before_start" and
     leaves elapsed_sec at 0, exit_code at None and interrupted at False.
@@ -173,13 +173,13 @@ def _run_harbor(
     metadata["elapsed_sec"] = 0.0
     metadata["interrupted"] = False
     metadata["exit_code"] = None
-    if stop_requested is not None and stop_requested():
+    if parallel.cancellation_requested(stop):
         metadata["status"] = "cancelled_before_start"
         logger.info("{} | cancelled before Harbor launch", metadata["id"])
         return
-    started = monotonic()
-    interrupted = False
+
     # job.yaml resolves ./ here. Harbor writes its results beneath root/jobs/.
+    started = monotonic()
     process = subprocess.Popen(
         ["harbor", "run", "-c", "job.yaml"],
         cwd=root,
@@ -187,28 +187,28 @@ def _run_harbor(
     )
     try:
         logger.info("{} | started Harbor PID {} in {}", metadata["id"], process.pid, root)
-        if stop_requested is None:
-            process.wait()
-        else:
-            while process.poll() is None and not stop_requested():
-                sleep(0.2)
+        while process.poll() is None:
+            if parallel.cancellation_requested(stop):
+                break
+            sleep(0.2)
     finally:
+        # Ray can leave SIGINT blocked in child processes. On POSIX, terminate()
+        # sends SIGTERM, which Harbor handles as a request for graceful shutdown.
         if process.poll() is None:
             with suppress(ProcessLookupError):
-                process.send_signal(signal.SIGINT)
-                interrupted = True
+                process.terminate()
+                metadata["interrupted"] = True
                 logger.info(
-                    "{} | sent SIGINT to Harbor PID {} | waiting for teardown",
+                    "{} | sent SIGTERM to Harbor PID {} | waiting for teardown",
                     metadata["id"], process.pid,
                 )
-        process.wait()
+        # Keep the job directory alive until Harbor finishes teardown.
+        metadata["exit_code"] = process.wait()
+        metadata["elapsed_sec"] = monotonic() - started
         logger.info(
             "{} | Harbor PID {} exited with code {} after {:.1f}s",
-            metadata["id"], process.pid, process.returncode, monotonic() - started,
+            metadata["id"], process.pid, metadata["exit_code"], metadata["elapsed_sec"],
         )
-    metadata["elapsed_sec"] = monotonic() - started
-    metadata["exit_code"] = process.returncode
-    metadata["interrupted"] = interrupted
 
 
 def read_result(jobs: Path, metadata: JobMetadata) -> None:
@@ -236,7 +236,7 @@ def read_result(jobs: Path, metadata: JobMetadata) -> None:
         unverified: The result parsed but lacked a finished, valid verifier result.
         verified: The verifier reported rewards, possibly for an invalid solution.
 
-    SIGINT can arrive after verification, so interrupted=True and a status
+    SIGTERM can arrive after verification, so interrupted=True and a status
     of "verified" can coexist. The archive retains the raw Harbor output.
     """
     metadata["trial_artifacts"] = None
@@ -289,8 +289,8 @@ def read_result(jobs: Path, metadata: JobMetadata) -> None:
     metadata["cost_usd"] = cost if cost is not None and math.isfinite(cost) else None
 
 
-def execute(root: Path, metadata: JobMetadata) -> None:
-    """Run a planner or distiller job. Return None and change two things:
+def execute(root: Path, metadata: JobMetadata, stop) -> None:
+    """Run a planner, optimizer or distiller job. Return None and change two things:
 
     1. On disk, Harbor runs from the prepared task root and creates jobs/.
        The input environment/app/ stays in place. A completed run adds:
@@ -310,7 +310,7 @@ def execute(root: Path, metadata: JobMetadata) -> None:
     Process and outcome:
         elapsed_sec: Wall-clock seconds spent running Harbor, including teardown.
         exit_code: Subprocess return code, or None if unavailable.
-        interrupted: Whether the worker requested SIGINT during execution.
+        interrupted: Whether the worker requested SIGTERM during execution.
         status: Outcome from read_result, or "worker_error" on an exception.
         error: Exception message, present only for "worker_error".
 
@@ -337,36 +337,16 @@ def execute(root: Path, metadata: JobMetadata) -> None:
 
     If execution fails early, some fields may be absent. The exception
     handler records status="worker_error", error and rewards=None.
+
+    A stop before launch leaves no jobs/ tree. During execution we send
+    SIGTERM, wait for teardown and inspect any result Harbor wrote. An
+    interrupted job can still have verified rewards and usable artifacts.
     """
-    _execute(root, metadata, stop_requested=None)
-
-
-def execute_race_job(
-    root: Path, metadata: JobMetadata, stop_requested: Callable[[], bool],
-) -> None:
-    """Run an optimizer, leaving Harbor output on disk and updating metadata in place.
-
-    Like execute(), return None. Harbor writes under root/jobs/<job>/<trial>/.
-    read_result() records those directories relative to root and reads the
-    trial UUID and rewards from result.json. The optimizer uses the updated
-    metadata to assign a score before package_job() archives the directory.
-
-    A stop before launch leaves no jobs/ tree. A stop during execution sends
-    SIGINT and waits for teardown. We still inspect any result Harbor wrote,
-    so an interrupted optimizer can have verified rewards and usable artifacts.
-    """
-    _execute(root, metadata, stop_requested)
-
-
-def _execute(
-    root: Path, metadata: JobMetadata, stop_requested: Callable[[], bool] | None,
-) -> None:
-    """Populate the same JobMetadata object in stages for both execution paths."""
     metadata["score"] = None
     try:
         # Harbor owns root/jobs/. The subprocess wrapper records timing,
         # exit code and interruption on the worker's copy of the driver record.
-        _run_harbor(root, metadata, stop_requested)
+        _run_harbor(root, metadata, stop)
         # Read the files Harbor left behind, even after a nonzero exit.
         # This fills in paths, trial identity, verification status and rewards.
         read_result(root / "jobs", metadata)

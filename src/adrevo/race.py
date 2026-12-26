@@ -60,10 +60,10 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
         # before fetching tarballs so transfers cannot delay cancellation.
         try:
             logger.info("Sending the race stop signal through Ray")
-            parallel.cancel_race(stop)
+            parallel.request_stop(stop)
         finally:
             logger.info("Waiting for optimizer cleanup and collecting {} jobs", len(jobs))
-            completed = archive.save_jobs(parallel.collect_jobs(jobs))
+            completed = archive.save_jobs(parallel.collect_jobs(jobs, stop))
             logger.info("Finished collecting {} optimizer jobs", len(completed))
 
     # 4. Rank all verified, reusable submissions after teardown. The first
