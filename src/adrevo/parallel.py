@@ -77,7 +77,8 @@ def collect_jobs(jobs: list, stop_signal) -> Iterator[tuple[bytes, JobMetadata]]
             errors.append(exc)
         else:
             yield data, metadata
-            if metadata.get("status") == "worker_error":
+            # An exhausted optimizer contributes no score. Keep its peers' results.
+            if metadata.get("status") == "worker_error" and metadata["kind"] != "optimizer":
                 errors.append(RuntimeError(f"{metadata['id']}: {metadata.get('error')}"))
         index += 1
 

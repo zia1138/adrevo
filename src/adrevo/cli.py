@@ -67,6 +67,12 @@ def validate_search(config: AdrevoConfig) -> None:
         raise ValueError("Choose at least one tier")
     if type(config.max_races) is not int or config.max_races < 0:
         raise ValueError("max_races must be a nonnegative integer")
+    if type(config.planner_attempts) is not int or config.planner_attempts < 1:
+        raise ValueError("planner_attempts must be a positive integer")
+    if type(config.distiller_attempts) is not int or config.distiller_attempts < 1:
+        raise ValueError("distiller_attempts must be a positive integer")
+    if type(config.optimizer_attempts) is not int or config.optimizer_attempts < 1:
+        raise ValueError("optimizer_attempts must be a positive integer")
     harbor.validate_task(config.task)
     for folder in ("environment", "tests", "solution"):
         if config.archive.is_relative_to(config.task / folder):

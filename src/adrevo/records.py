@@ -16,7 +16,7 @@ class JobMetadata(TypedDict):
 
     The worker embeds the completed record in adrevo_metadata.json and returns
     a separate copy so the driver can inspect scores without opening the tarball.
-    Archive.save_jobs() writes these records to the driver's jobs.jsonl.
+    Archive.save_job() keeps the driver's copy in job_history.
     """
 
     # Assigned by the driver before submission.
@@ -31,7 +31,11 @@ class JobMetadata(TypedDict):
     tier: NotRequired[str]  # Name of the worker group selected for this race.
     parent_id: NotRequired[str | None]  # Incumbent's Adrevo job ID, or None on a fresh start.
     parent_score: NotRequired[float | None]  # Score to beat, or None without a scored parent.
-    planner_id: NotRequired[str]  # Optimizer only. ID of the job that supplied its strategy.
+    planner_attempt: NotRequired[int]  # One-based planning attempt within this race.
+    distiller_attempt: NotRequired[int]  # One-based attempt for this distillation.
+    optimizer_attempt: NotRequired[int]  # Final Harbor attempt number for this slot, starting at 1.
+    retry_of: NotRequired[str]  # Previous planner or distiller job ID, only on retries.
+    planner_id: NotRequired[str]  # Optimizer only. Planner job that completed the portfolio.
     strategy: NotRequired[str]  # Assigned hypothesis, even if the optimizer changed course.
     races: NotRequired[list[int]]  # Planner or distiller. Races included in /app/history/.
 
@@ -40,6 +44,7 @@ class JobMetadata(TypedDict):
     exit_code: NotRequired[int | None]  # Harbor subprocess return code, if available.
     interrupted: NotRequired[bool]  # Worker requested SIGTERM. A verified result may still exist.
     status: NotRequired[str]  # Execution outcome. "verified" can include a rejected solution.
+    retryable_error: NotRequired[bool]  # Harbor permits retrying the unverified trial's errors.
     error: NotRequired[str]  # Exception message when status is "worker_error".
 
     # Paths are relative to the archived job. Output paths can be missing on interruption.
@@ -60,8 +65,8 @@ class RaceSummary(TypedDict):
 
     number: int  # One-based across all tiers and restarts.
     tier: str  # Name of the tier that ran this race.
-    planner_id: str  # Trial that proposed every strategy in this race.
-    optimizer_ids: list[str]  # Resulting jobs in worker order, including unsuccessful ones.
+    planner_id: str  # Planner job that completed the portfolio for this race.
+    optimizer_ids: list[str]  # One final job per slot in submission order.
     incumbent_score: float | None  # Starting score, or None before the first win or after restart.
     winner: str | None  # Highest-scoring job's Adrevo ID, or None if no job qualified.
     score: float | None  # Winner's score, even if below the incumbent. None without a winner.

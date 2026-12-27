@@ -12,8 +12,9 @@ application with a passing validity metric and finite score can seed a race.
 from pathlib import Path
 
 import ray
+from loguru import logger
 
-from adrevo import files, harbor
+from adrevo import files, harbor, parallel
 from adrevo.records import JobMetadata
 
 
@@ -27,26 +28,52 @@ def run_optimizer(
     metadata: JobMetadata,
     strategy: str,
     stop_signal,
+    max_attempts: int,
 ) -> tuple[bytes, JobMetadata]:
-    """Only a verified implementation with a collected application can seed a race."""
-    # Retain the assigned text even if the worker stops before recording findings.
-    metadata["strategy"] = strategy
-    with harbor.temp_dir(prefix="adrevo-optimize-") as root:
-        # Every worker sees the same code and knowledge but its own strategy.
-        build_optimizer(
-            root, incumbent, job_yaml,
-            strategy=strategy, parent_score=metadata.get("parent_score"),
-        )
+    """Run one slot in one Ray task and archive only its final Harbor attempt.
 
-        # Harbor writes root/jobs/<job>/<trial>/. execute updates
-        # metadata in place with the paths, trial UUID, rewards and artifact
-        # check, including any verified result that survived cancellation.
-        harbor.execute(root, metadata, stop_signal)
+    Each retry starts with the original assignment and a clean task directory.
+    The driver sees one score reference throughout the race, including retries.
+    """
+    attempt = 1
+    while True:
+        # Harbor mutates the record in place. Carry only the driver's inputs
+        # forward so earlier errors and trial paths cannot leak into the archive.
+        record = metadata.copy()
+        record["strategy"] = strategy
+        record["optimizer_attempt"] = attempt
+        with harbor.temp_dir(prefix="adrevo-optimize-") as root:
+            build_optimizer(
+                root, incumbent, job_yaml,
+                strategy=strategy, parent_score=record.get("parent_score"),
+            )
+            # Harbor checks the shared stop signal before launch and while running.
+            harbor.execute(root, record, stop_signal)
+            record["score"] = read_optimizer(record)
 
-        # Score the returned evidence before package_job writes metadata to
-        # disk. Preserve unsuccessful jobs too, so later planners can learn.
-        metadata["score"] = read_optimizer(metadata)
-        return harbor.package_job(root, metadata), metadata
+            if (
+                attempt >= max_attempts
+                or not retryable_optimizer_error(record)
+                or parallel.stop_requested(stop_signal)
+            ):
+                return harbor.package_job(root, record), record
+
+            # Leaving the temporary directory discards this failed attempt.
+            logger.warning(
+                "{} | {} on attempt {} | retrying optimizer ({}/{})",
+                record["id"], record.get("status"), attempt, attempt + 1, max_attempts,
+            )
+            attempt += 1
+
+
+def retryable_optimizer_error(job: JobMetadata) -> bool:
+    """Retry execution errors only. A verified rejection is useful evidence."""
+    if job.get("interrupted"):
+        return False
+    status = job.get("status")
+    if status == "unverified":
+        return job.get("retryable_error", False)
+    return status in ("worker_error", "missing_result", "invalid_result")
 
 
 # Harbor task and prompt

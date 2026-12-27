@@ -3,7 +3,6 @@
     initial.tar.gz                 starter input snapshot
     best.tar.gz                    input snapshot with the best verified /app
     search.json                    race outcomes and current global best
-    jobs.jsonl                     one metadata record per invocation
     jobs/000001-planner.tar.gz
     jobs/000002-optimizer.tar.gz
     ...
@@ -14,7 +13,6 @@ job.yaml, adrevo_metadata.json and any native jobs/ output. The best field
 in search.json links best.tar.gz to its source job.
 """
 
-import json
 from collections.abc import Iterable
 from itertools import count
 from pathlib import Path
@@ -49,11 +47,15 @@ def write_bytes(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+class InvalidDistillation(ValueError):
+    """A retryable problem with the distiller's collected output."""
+
+
 class Archive:
     """Driver-owned search state and persistence. Never send this object to Ray.
 
     job_history maps each Adrevo ID to the job metadata also stored in
-    adrevo_metadata.json and jobs.jsonl. race_history holds one summary per completed
+    adrevo_metadata.json. race_history holds one summary per completed
     race in chronological order. For example, to inspect the most recent
     winner's verifier output, follow its ID back to the job record.
 
@@ -212,11 +214,15 @@ class Archive:
             artifacts/app/output/KNOWLEDGE.md -> <temp>/output/KNOWLEDGE.md
             <temp>/output/KNOWLEDGE.md -> incumbent environment/app/KNOWLEDGE.md
 
-        Validate the temporary copy before building the new snapshot.
+        InvalidDistillation leaves the incumbent and race record untouched.
         """
         record = self.job_history[job_id]
-        if record["kind"] != "distiller" or (record.get("rewards") or {}).get("reward") != 1:
-            raise ValueError(f"Unverified distillation: {job_id}")
+        if record["kind"] != "distiller":
+            raise ValueError(f"Expected a distiller job, got {job_id}")
+        if (record.get("rewards") or {}).get("reward") != 1:
+            raise InvalidDistillation("The verifier did not report the required reward of 1.")
+        if not record.get("app_artifacts_valid") or not record.get("trial_artifacts"):
+            raise InvalidDistillation("Harbor did not collect usable application artifacts.")
 
         # Only selected files from output/ may enter the next task.
         with TemporaryDirectory() as directory:
@@ -228,8 +234,14 @@ class Archive:
                 include=KNOWLEDGE_PATHS,
             )
             knowledge = output / "KNOWLEDGE.md"
-            if not knowledge.is_file() or not knowledge.read_text().strip():
-                raise ValueError(f"Missing or blank KNOWLEDGE.md in {job_id}")
+            if not knowledge.is_file():
+                raise InvalidDistillation("The output file KNOWLEDGE.md was missing.")
+            try:
+                text = knowledge.read_text(encoding="utf-8")
+            except UnicodeDecodeError as exc:
+                raise InvalidDistillation("KNOWLEDGE.md was not valid UTF-8.") from exc
+            if not text.strip():
+                raise InvalidDistillation("KNOWLEDGE.md was blank.")
             self.incumbent = self._with_knowledge(self.incumbent, output)
         self.race_history[-1]["distillation_id"] = job_id
 
@@ -313,26 +325,21 @@ class Archive:
     ) -> list[JobMetadata]:
         """Persist plain (tarball, metadata) pairs and return records in input order.
 
-        Keep consuming results after a write failure. If the producer raises,
-        the index still includes every job successfully saved so far.
+        Keep saving other jobs after a write failure, then report the first error.
         """
         completed: list[JobMetadata] = []
-        errors = []
-        try:
-            for data, metadata in results:
-                try:
-                    self.save_job(data, metadata)
-                except OSError as exc:
-                    errors.append(exc)
-                    continue
-                completed.append(metadata)
-        finally:
-            with (self.root / "jobs.jsonl").open("a") as stream:
-                for record in completed:
-                    stream.write(json.dumps(record, allow_nan=False) + "\n")
+        first_error = None
+        for data, metadata in results:
+            try:
+                self.save_job(data, metadata)
+            except OSError as exc:
+                if first_error is None:
+                    first_error = exc
+                continue
+            completed.append(metadata)
 
-        if errors:
-            raise errors[0]
+        if first_error is not None:
+            raise first_error
         return completed
 
     # Race history and search summary

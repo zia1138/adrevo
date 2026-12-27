@@ -30,19 +30,20 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
     stop_signal = parallel.StopSignal.remote()
     jobs = []
     try:
-        jobs_and_strategies = zip(tier.job_yaml_paths(), strategies, strict=True)
-        for slot, (job_yaml_path, strategy) in enumerate(jobs_and_strategies):
-            metadata = archive.create_metadata("optimizer", job_yaml_path, tier, slot)
+        assignments = zip(tier.job_yaml_paths(), strategies, strict=True)
+        for slot, (path, strategy) in enumerate(assignments):
+            metadata = archive.create_metadata("optimizer", path, tier, slot)
             metadata["planner_id"] = planner_id
             job = run_optimizer.remote(
                 archive.incumbent,
-                job_yaml=job_yaml_path.read_bytes(),
+                job_yaml=path.read_bytes(),
                 metadata=metadata,
                 strategy=strategy,
                 stop_signal=stop_signal,
+                max_attempts=archive.config.optimizer_attempts,
             )
             jobs.append(job)
-            logger.info("{} | submitted slot {} with {}", metadata["id"], slot, job_yaml_path.name)
+            logger.info("{} | submitted slot {} with {}", metadata["id"], slot, path.name)
 
         # 3. Limit compute spent after a useful result arrives. first_win
         # stops immediately, grace allows a short competition for a better
@@ -86,10 +87,10 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
 
 
 def wait_for_race_end(jobs: list, tier: Tier, incumbent_score: float | None) -> str:
-    """Return the reason to stop monitoring. race() then signals the workers.
+    """Watch one metadata reference per slot until the race ends.
 
     The first improvement can shorten the deadline. Later improvements never
-    extend it. The driver selects the winner after collecting all results.
+    extend it. The driver ranks all results after teardown.
     """
     pending = [metadata_ref for _, metadata_ref in jobs]
     deadline = monotonic() + tier.race_seconds

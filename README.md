@@ -8,7 +8,7 @@ Adrevo searches for better implementations of a Harbor task. Ray runs jobs in pa
 
 Install Python 3.13+, uv and Docker. Each Ray worker needs the same Adrevo environment, the Harbor CLI on its PATH, Docker access and credentials for its assigned agents. Only the driver needs the project and archive directories. Ray transports task inputs and results. Any external resources referenced by a job or benchmark still need to be accessible on the workers.
 
-The [simple configuration](examples/circle_packing/config_simple.py) runs one planner and one optimizer per race using the same Pi job. It requires `CEREBRAS_API_KEY` and skips distillation. Provider usage can incur charges. The example below limits the search to two races.
+The [simple configuration](examples/circle_packing/config_simple.py) plans for one optimizer per race using the same Pi job. It requires `CEREBRAS_API_KEY` and skips distillation. Provider usage can incur charges. The example below limits the search to two races.
 
 ```bash
 uv sync
@@ -33,13 +33,23 @@ Each job starts from the same kind of snapshot. The project supplies one Dockerf
 | [Optimizer](src/adrevo/optimizer.py) | [OBJECTIVE.md](examples/circle_packing/environment/app/OBJECTIVE.md) | Winning implementation and updated research notes |
 | [Distiller](src/adrevo/distiller.py) | [DISTILLER.md](examples/circle_packing/environment/app/DISTILLER.md) | A nonblank `output/KNOWLEDGE.md` |
 
-The planner runs once per race. Its prompt includes the starting score if known and each optimizer's slot, job filename, harness and model. It sees the previous race's annotated findings under `/app/history/`, empty on the first race. Only the assigned strategy goes into each optimizer's prompt. The distiller receives the history selected by the tier transition.
+The planner prepares one portfolio per race. Its prompt includes the starting score if known and each optimizer's slot, job filename, harness and model. It sees the previous race's annotated findings under `/app/history/`, empty on the first race. Only the assigned strategy goes into each optimizer's prompt. The distiller receives the history selected by the tier transition.
 
-Planner and distiller jobs start with an empty `/app/output/`. Only their private copies of `tests/test.sh` are replaced by the [output verifier](src/adrevo/output_verifier.sh). Its reward of 1 means a nonempty file was found. Adrevo checks the required files after archival and stops if they are missing or blank. Only the benchmark verifier scores implementations.
+The first planner attempt and each distiller start with an empty `/app/output/`. Only their private copies of `tests/test.sh` are replaced by the [output verifier](src/adrevo/output_verifier.sh). A reward of 1 means it found a nonempty file. Adrevo checks the required filenames and contents after archiving the job. Only the benchmark verifier scores implementations.
+
+Set `AdrevoConfig.planner_attempts` to limit planner jobs per race (default 3, including the initial attempt). If any or all strategies are missing or blank, the next job starts with accepted files in `environment/app/output/`. Its `instruction.md` lists the files to preserve and the files to write. The first nonblank strategy for each slot wins even if a later attempt changes or deletes its copy. If the limit is reached with an incomplete portfolio, the search stops before launching optimizers. Missing or unexpected rewards and missing artifacts count as attempts with no new strategies. Invalid UTF-8 leaves the affected slot open for retry. Ray worker exceptions and Ctrl-C still propagate.
+
+Each attempt gets its own archive and a one-based `planner_attempt`. On retries, `retry_of` points to the previous planner job. The race and optimizers reference the job that completed the portfolio. Its inputs contain the earlier accepted strategies and its Harbor output contains the newly supplied ones.
+
+Set `AdrevoConfig.distiller_attempts` to limit jobs per distillation (default 3, including the initial attempt). Missing or unexpected rewards, missing artifacts, and missing, blank or invalid UTF-8 knowledge files trigger a retry. Each retry receives the original incumbent, the same history, an empty output directory and the validation failure in `instruction.md`. Each archived job records `distiller_attempt` and retries link to the previous job through `retry_of`. If all attempts fail, the search stops with the previous knowledge intact.
+
+Set `AdrevoConfig.optimizer_attempts` to limit Harbor attempts per optimizer slot (default 2, including the first attempt). Adrevo retries recorded worker errors, missing or malformed Harbor results, and unverified trials with recorded errors that Harbor classifies as retryable. A verified rejection, a disappointing score or a cancellation ends that attempt without a retry. Ray exceptions that prevent the worker from returning a job still propagate.
+
+Each slot runs in one Ray task with one Adrevo job ID. Retries use fresh directories, the original starting code, job YAML and strategy, and the same race stop signal. Only the final attempt is archived. Its `optimizer_attempt` records the number of attempts. The archived cost and runtime cover only that final attempt. An exhausted slot contributes no score. Other slots continue, and the normal race policy applies even if no slot scores.
 
 ## Configure a search
 
-Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml_path, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Every job runs one sample with zero retries in a private task and output directory.
+Define `get_adrevo_config()` in the project’s `config.py`. Create and return an [AdrevoConfig](src/adrevo/config.py). You can set fields in the constructor or update them before returning the object. See the [circle packing config](examples/circle_packing/config.py) for a complete example. Each `Assignment(job_yaml_path, copies)` allocates that many worker slots. Use one agent per Harbor v2 YAML and absolute paths for external resources referenced inside the YAML. Each Harbor job runs one sample with zero Harbor retries in a private task and output directory.
 
 `tier.job_yaml_paths()` returns one path per worker slot in assignment order. The driver reads the selected file and sends its bytes as `job_yaml` to each Ray worker. The job record stores the original filename as `job_yaml_name`. Only [harbor.py](src/adrevo/harbor.py) interprets the YAML and writes the job-specific `job.yaml`.
 
@@ -123,7 +133,6 @@ circle_packing/
   initial.tar.gz
   best.tar.gz
   search.json
-  jobs.jsonl
   jobs/
     000001-planner.tar.gz
     000002-optimizer.tar.gz
@@ -133,7 +142,7 @@ circle_packing/
 
 **Archived jobs** preserve individual Harbor runs. To replay a run, extract its tarball under `jobs/`. For an optimization, the worker takes a snapshot, adds its own `instruction.md` and `job.yaml`, runs Harbor and archives the whole directory with `adrevo_metadata.json`. Promotion copies only the collected `/app` back into the next snapshot.
 
-`search.json` reports the best job ID and score (`best` and `best_score`), race outcomes and the `distillation_id` of each race that triggered distillation. `jobs.jsonl` indexes the metadata already inside each job. All three roles use the same numbering and archive format.
+`search.json` reports the best job ID and score (`best` and `best_score`), race outcomes and the `distillation_id` of each race that triggered distillation. All three roles use the same numbering and archive format.
 
 Use the Adrevo job ID (`metadata["id"]`, such as `000002-optimizer`) to look up a job in the archive. The Harbor trial UUID is stored separately in `metadata["harbor_trial_id"]` when available. `harbor_job_dir` and `harbor_trial_dir` locate the native Harbor directories within this archive. Each optimizer records its zero-based `worker_id` and `planner_id`. Each race links its `planner_id` to the ordered `optimizer_ids`. See [JobMetadata and RaceSummary](src/adrevo/records.py) for the fields and when they appear.
 
@@ -218,7 +227,7 @@ Each worker returns two Ray references, one for the job tarball and one for its 
 
 Verified results that arrive during shutdown still compete. After collection, `select_winner()` chooses the highest valid score, breaking ties by submission order.
 
-All three roles use `archive.save_jobs(parallel.collect_jobs(jobs, stop_signal))`. The [parallel module](src/adrevo/parallel.py) coordinates cancellation and retrieves Ray results in submission order. The archive writes each tarball unchanged, registers its metadata in `job_history` and appends the batch to `jobs.jsonl`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
+All three roles use `archive.save_jobs(parallel.collect_jobs(jobs, stop_signal))`. The [parallel module](src/adrevo/parallel.py) coordinates cancellation and retrieves Ray results in submission order. The archive writes each tarball unchanged and registers its metadata in memory in `job_history`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
 The [Archive](src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The archive builds snapshots in `save_initial()`, `promote()`, `reset_implementation()` and `replace_knowledge()`. Planners and optimizers receive the same snapshot, including any current `KNOWLEDGE.md`. The planner and distiller also receive a [history tarball](src/adrevo/history.py). It contains optimizer knowledge and annotations. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
 

@@ -286,6 +286,12 @@ def read_result(jobs: Path, metadata: JobMetadata) -> None:
     cost = result.compute_token_cost_totals()[-1]
     metadata["rewards"] = rewards
     metadata["status"] = "verified" if rewards is not None else "unverified"
+    # A trial can include several step errors. Respect an explicit no-retry
+    # policy on any of them, and never repeat a verified experiment.
+    errors = result.recorded_exceptions()
+    metadata["retryable_error"] = (
+        rewards is None and bool(errors) and all(exc.policy.should_retry for exc in errors)
+    )
     # The trial directory name is only a path component. Use Harbor's
     # reported UUID to identify this execution independently of its location.
     metadata["harbor_trial_id"] = str(result.id)
@@ -317,6 +323,7 @@ def execute(root: Path, metadata: JobMetadata, stop_signal) -> None:
         exit_code: Subprocess return code, or None if unavailable.
         interrupted: Whether the worker requested SIGTERM during execution.
         status: Outcome from read_result, or "worker_error" on an exception.
+        retryable_error: Whether Harbor allows retrying all recorded errors on an unverified trial.
         error: Exception message, present only for "worker_error".
 
     Harbor result (None when unavailable):
