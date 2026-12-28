@@ -1,10 +1,18 @@
 # adrevo <a href="https://zia1138.github.io/adrevo"><img src="docs/adrevo.png" align="right" alt="adrevo" /></a>
 
-**adrevo evolves the code in a [Harbor task](https://docs.harborframework.com/tasks/overview).** You supply a starting program and a way to score it. Harbor runs the agents, builds their environments and verifies their work. adrevo keeps the best valid implementation and uses what the agents learned to guide the next round.
+**Use coding agents to discover new algorithms, improve implementations, generate reinforcement learning curricula, or [optimize anything](https://gepa.dev/blog/2026/02/18/introducing-optimize-anything/) you can verify and score.**
+
+Give adrevo a [Harbor task](https://docs.harborframework.com/tasks/overview) with starting code, a **validator** that checks correctness, and a **scorer** that measures success. Coding agents explore competing ideas in parallel, learn from past experiments, and build on the best valid solutions.
+
+[Harbor](https://www.harborframework.com) sets up environments, runs agents and verifiers, and records trajectories. You can compare [agents and models](https://docs.harborframework.com/agents/pre-integrated-agents) across compute providers and use skills to share discoveries across campaigns.
+
+Each archived experiment is a **replayable task** with its own starting code, instructions, and verifier. Replay tasks to evaluate agents or use them for reinforcement learning. 
 
 ## Try circle packing
 
-Can an agent fit 26 circles inside a unit square without overlap and increase the sum of their radii? Run one round (a *race*) with [one planner and one optimizer](examples/circle_packing/config_simple.py).
+Fit 26 circles inside a unit square. The validator rejects overlaps and circles that cross the boundary. The scorer adds up the radii. How high can an agent push that total?
+
+Run one round (a *race*) with [one planner and one optimizer](examples/circle_packing/config_simple.py).
 
 Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with a Cerebras API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
 
