@@ -69,6 +69,11 @@ class AdrevoConfig:
     start_tier: str  # Name of the tier that runs the first race.
     tiers: tuple[Tier, ...]  # Optimizer groups and their transition rules.
     max_races: int = 100  # Total races across all tiers and restarts.
+
+    # The driver archives every planner and distiller attempt. It retries
+    # incomplete output with corrective instructions and stops on exhaustion.
+    # Optimizers retry execution errors inside the worker. Only the final
+    # attempt is archived, and an exhausted slot leaves its peers running.
     planner_attempts: int = 3  # Maximum planner jobs per race, including the first attempt.
     distiller_attempts: int = 3  # Maximum jobs per distillation, including the first attempt.
     optimizer_attempts: int = 2  # Maximum Harbor attempts within each optimizer's Ray task.

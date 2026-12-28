@@ -1,10 +1,14 @@
-"""Prepare annotated copies of optimizer knowledge for planning and distillation."""
+"""Build history on the driver from archived optimizer jobs.
+
+The driver sends the packed notes to a Ray worker. The worker stages them
+under environment/app/history/ for the Harbor agent to read at /app/history/.
+"""
 
 import shutil
 from pathlib import Path
 
-from adrevo import files, harbor
-from adrevo.archive import KNOWLEDGE_PATHS, Archive
+from adrevo import files
+from adrevo.archive import Archive
 from adrevo.records import JobMetadata, RaceSummary
 
 
@@ -21,7 +25,7 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
     before packing it. The planner or distiller adds the history/ prefix
     when building its task. The optimizer's code and logs stay in its job.
     """
-    with harbor.temp_dir(prefix="adrevo-history-") as root:
+    with files.temp_dir(prefix="adrevo-history-") as root:
         for race in races:
             for job_id in race["optimizer_ids"]:
                 record = archive.job_history[job_id]
@@ -34,7 +38,7 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
                         source=archive.job_path(job_id),
                         source_dir=files.trial_artifacts(record) / "app",
                         destination=folder,
-                        include=KNOWLEDGE_PATHS,
+                        include=files.KNOWLEDGE_PATHS,
                     )
                 # Even an interrupted job with no collected files has a known
                 # assignment and status. Never write back to the original job.
@@ -52,7 +56,7 @@ def append_verified_outcome(folder: Path, record: JobMetadata) -> None:
     score = record["score"]
     rewards = record.get("rewards") or {}
     valid = rewards.get("valid")
-    status = record.get("status", "incomplete")
+    status: str = record.get("status", "incomplete")
     # Cancellation can race with verification. Keep any completed measurement.
     if record.get("interrupted") and status != "interrupted":
         status += " (interrupted)"

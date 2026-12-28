@@ -12,16 +12,39 @@ contains only reusable task inputs. See harbor.py for the full job layout.
 """
 
 import json
+import os
 import shutil
 import tarfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from adrevo.records import JobMetadata
 
 
-TASK_ENVIRONMENT = Path("environment")
+# These files travel independently of the implementation on restart or distillation.
+KNOWLEDGE_PATHS = ("KNOWLEDGE.md",)
+# All roles share the same project instructions throughout the search.
+INSTRUCTION_PATHS = ("OBJECTIVE.md", "PLANNER.md", "DISTILLER.md")
+# Every archived job stores its driver record at the root.
 JOB_METADATA = "adrevo_metadata.json"
+
+
+@contextmanager
+def temp_dir(prefix: str | None = None) -> Generator[Path]:
+    """Yield a resolved working directory, persisting under ADREVO_DEBUG_DIR if set."""
+    debug_root = os.environ.get("ADREVO_DEBUG_DIR")
+    if debug_root:
+        debug_path = Path(debug_root).resolve()
+        debug_path.mkdir(parents=True, exist_ok=True)
+        dir_arg: str | None = str(debug_path)
+    else:
+        dir_arg = None
+
+    with TemporaryDirectory(prefix=prefix, dir=dir_arg, delete=not debug_root) as directory:
+        yield Path(directory).resolve()
 
 
 def trial_artifacts(metadata: JobMetadata) -> Path:

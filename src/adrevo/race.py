@@ -1,5 +1,11 @@
-"""One race waits on small score records before transferring the paired tarballs."""
+"""Run one race on the driver.
 
+Each Ray worker owns one optimizer slot and its Harbor subprocess. The
+driver watches metadata, signals the workers to stop and archives their
+tarballs. search() uses the resulting RaceSummary to choose the next tier.
+"""
+
+from operator import itemgetter
 from time import monotonic
 
 import ray
@@ -35,7 +41,7 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
             metadata = archive.create_metadata("optimizer", path, tier, slot)
             metadata["planner_id"] = planner_id
             job = run_optimizer.remote(
-                archive.incumbent,
+                archive.incumbent_snapshot,
                 job_yaml=path.read_bytes(),
                 metadata=metadata,
                 strategy=strategy,
@@ -66,7 +72,8 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
         finally:
             # Collect even after a partial launch or an interrupted stop request.
             logger.info("Waiting for optimizer cleanup and collecting {} jobs", len(jobs))
-            completed = archive.save_jobs(parallel.collect_jobs(jobs, stop_signal))
+            results = parallel.collect_jobs(jobs, stop_signal)
+            completed = archive.save_jobs(results)
             logger.info("Finished collecting {} optimizer jobs", len(completed))
 
     # 4. Rank all verified, reusable submissions after teardown. The first
@@ -75,8 +82,9 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
     winner = select_winner(completed)
     score = winner["score"] if winner is not None else None
 
+    # search() adds the transition after deciding whether to promote the winner.
     return {
-        "number": len(archive.race_history) + 1, "tier": tier.name,
+        "number": archive.next_race_number, "tier": tier.name,
         "planner_id": planner_id, "optimizer_ids": [job["id"] for job in completed],
         "incumbent_score": archive.incumbent_score,
         "winner": winner["id"] if winner is not None else None, "score": score,
@@ -129,10 +137,5 @@ def select_winner(jobs: list[JobMetadata]) -> JobMetadata | None:
     A race can have a winner even if it failed to improve the incumbent.
     Only the search policy decides whether to promote that winner.
     """
-    winner = None
-    best_score = None
-    for job in jobs:
-        if improves(job["score"], best_score):
-            winner = job
-            best_score = job["score"]
-    return winner
+    scored = (job for job in jobs if job["score"] is not None)
+    return max(scored, key=itemgetter("score"), default=None)

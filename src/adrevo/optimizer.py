@@ -1,8 +1,8 @@
-"""Optimize the benchmark and score the collected implementation.
+"""Run one optimizer slot on a Ray worker and return its final job and score.
 
-The original Dockerfile installs environment/app/ at /app. The worker starts
-from a task snapshot that already includes any distilled KNOWLEDGE.md. The
-prompt includes the assigned strategy and any verified starting score.
+The Dockerfile installs environment/app/ at /app in the Harbor container.
+The worker starts from a snapshot with any distilled KNOWLEDGE.md and
+adds the assigned strategy and any verified starting score to the prompt.
 The race driver in race.py submits workers and selects the winner.
 
 Harbor collects /app and runs the original verifier. Only a nonempty
@@ -18,11 +18,14 @@ from adrevo import files, harbor, parallel
 from adrevo.records import JobMetadata
 
 
+# Driver orchestration lives in race.py so all slots can compete in parallel.
+
+
 # Ray worker
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_optimizer(
-    incumbent: bytes,
+    snapshot: bytes,
     *,
     job_yaml: bytes,
     metadata: JobMetadata,
@@ -41,16 +44,19 @@ def run_optimizer(
         # forward so earlier errors and trial paths cannot leak into the archive.
         record = metadata.copy()
         record["strategy"] = strategy
-        record["optimizer_attempt"] = attempt
-        with harbor.temp_dir(prefix="adrevo-optimize-") as root:
+        record["attempt"] = attempt
+        with files.temp_dir(prefix="adrevo-optimize-") as root:
+            # 1. Restore the same snapshot and strategy on every attempt.
             build_optimizer(
-                root, incumbent, job_yaml,
+                root, snapshot, job_yaml,
                 strategy=strategy, parent_score=record.get("parent_score"),
             )
-            # Harbor checks the shared stop signal before launch and while running.
+
+            # 2. Harbor writes root/jobs/. Score the collected app before packaging.
             harbor.execute(root, record, stop_signal)
             record["score"] = read_optimizer(record)
 
+            # 3. Package only the final attempt, including any interrupted output.
             if (
                 attempt >= max_attempts
                 or not retryable_optimizer_error(record)
@@ -66,20 +72,10 @@ def run_optimizer(
             attempt += 1
 
 
-def retryable_optimizer_error(job: JobMetadata) -> bool:
-    """Retry execution errors only. A verified rejection is useful evidence."""
-    if job.get("interrupted"):
-        return False
-    status = job.get("status")
-    if status == "unverified":
-        return job.get("retryable_error", False)
-    return status in ("worker_error", "missing_result", "invalid_result")
-
-
 # Harbor task and prompt
 
 def build_optimizer(
-    root: Path, incumbent: bytes, job_yaml: bytes, *,
+    root: Path, snapshot: bytes, job_yaml: bytes, *,
     strategy: str, parent_score: float | None,
 ) -> None:
     """Build the scored task. The Dockerfile installs environment/app/ at /app.
@@ -102,7 +98,7 @@ def build_optimizer(
     own collected files. Only promotion copies them into a new snapshot.
     """
     # Only the optimizer keeps the original scoring verifier.
-    files.copy(source=incumbent, source_dir=Path("."), destination=root)
+    files.copy(source=snapshot, source_dir=Path("."), destination=root)
     (root / "job.yaml").write_bytes(job_yaml)
     target = (
         f"The verified starting score is {parent_score}."
@@ -143,3 +139,13 @@ def read_optimizer(metadata: JobMetadata) -> float | None:
         return None
     # Harbor result parsing has already discarded nonfinite metrics.
     return rewards.get("reward")
+
+
+def retryable_optimizer_error(job: JobMetadata) -> bool:
+    """Retry execution errors only. A verified rejection is useful evidence."""
+    if job.get("interrupted"):
+        return False
+    status = job.get("status")
+    if status == "unverified":
+        return job.get("retryable_error", False)
+    return status in ("worker_error", "missing_result", "invalid_result")

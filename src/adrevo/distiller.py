@@ -1,7 +1,9 @@
 """Consolidate optimizer knowledge without modifying any archived application.
 
-Both scopes use the same Harbor task. Only the selected races change.
-The incumbent supplies the current code, even when a restart will follow.
+The driver selects the race history. A Ray worker builds the Harbor task
+from the current snapshot, even before a restart. The agent writes
+/app/output/KNOWLEDGE.md. The driver validates the archived file before
+replacing the incumbent's knowledge.
 """
 
 from pathlib import Path
@@ -11,9 +13,13 @@ import ray
 from loguru import logger
 
 from adrevo import files, harbor, parallel
-from adrevo.archive import Archive, InvalidDistillation
+from adrevo.archive import Archive
 from adrevo.history import build_history
 from adrevo.records import JobMetadata
+
+
+class InvalidDistillation(ValueError):
+    """A validation failure whose message guides the next distiller attempt."""
 
 
 # Driver orchestration
@@ -25,13 +31,12 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     job_yaml = job_yaml_path.read_bytes()
     # Every retry starts with the same evidence and original KNOWLEDGE.md.
     races = archive.race_history[-1:] if scope == "race" else archive.race_history
-    history = build_history(archive, races)
+    history_tar = build_history(archive, races)
     previous_id = None
     feedback = None
     for attempt in range(1, config.distiller_attempts + 1):
-        metadata = archive.create_metadata("distiller", job_yaml_path)
+        metadata = archive.create_metadata("distiller", job_yaml_path, attempt=attempt)
         metadata["races"] = [race["number"] for race in races]
-        metadata["distiller_attempt"] = attempt
         if previous_id is not None:
             metadata["retry_of"] = previous_id
 
@@ -42,19 +47,25 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
         )
         stop_signal = parallel.StopSignal.remote()
         job = run_distiller.remote(
-            archive.incumbent, history, job_yaml=job_yaml, metadata=metadata,
+            archive.incumbent_snapshot, history_tar, job_yaml=job_yaml, metadata=metadata,
             stop_signal=stop_signal, feedback=feedback,
         )
-        [record] = archive.save_jobs(parallel.collect_jobs([job], stop_signal))
+        results = parallel.collect_jobs([job], stop_signal)
+        [record] = archive.save_jobs(results)
+        # Preserve the failed job for inspection before surfacing execution errors.
+        if record.get("status") == "worker_error":
+            raise RuntimeError(f"{record['id']}: {record.get('error')}")
         previous_id = record["id"]
 
         # Archive even unusable attempts. Only a valid replacement changes the incumbent.
         try:
-            archive.replace_knowledge(previous_id)
+            knowledge = read_distiller(archive.job_path(previous_id), record)
         except InvalidDistillation as exc:
             feedback = str(exc)
             logger.warning("{} | {}", previous_id, feedback)
             continue
+        archive.replace_knowledge(knowledge)
+        archive.race_history[-1]["distillation_id"] = previous_id
         logger.info("{} | installed updated KNOWLEDGE.md", previous_id)
         return
 
@@ -68,20 +79,25 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distiller(
-    incumbent: bytes, history: bytes,
+    snapshot: bytes, history_tar: bytes,
     *, job_yaml: bytes, metadata: JobMetadata, stop_signal, feedback: str | None,
 ) -> tuple[bytes, JobMetadata]:
     """Archive the full application. Only output/KNOWLEDGE.md can update the incumbent."""
-    with harbor.temp_dir(prefix="adrevo-distill-") as root:
-        build_distiller(root, incumbent, history, job_yaml, feedback)
-        # Harbor adds root/jobs/. execute records the trial paths and reward
-        # in metadata so the driver can locate and validate output/KNOWLEDGE.md.
+    with files.temp_dir(prefix="adrevo-distill-") as root:
+        # 1. Restore the snapshot and stage evidence for this attempt.
+        build_distiller(root, snapshot, history_tar, job_yaml, feedback)
+
+        # 2. Harbor writes root/jobs/ and records the trial paths and rewards.
         harbor.execute(root, metadata, stop_signal)
+
+        # 3. Package the inputs and outputs before the driver validates the files.
         return harbor.package_job(root, metadata), metadata
 
 
+# Harbor task and prompt
+
 def build_distiller(
-    root: Path, incumbent: bytes, history: bytes, job_yaml: bytes, feedback: str | None,
+    root: Path, snapshot: bytes, history_tar: bytes, job_yaml: bytes, feedback: str | None,
 ) -> None:
     """Stage the selected evidence alongside the current code before any restart.
 
@@ -96,9 +112,9 @@ def build_distiller(
     The driver reads the replacement from the archived job at
     jobs/<job>/<trial>/artifacts/app/output/KNOWLEDGE.md.
     """
-    files.copy(source=incumbent, source_dir=Path("."), destination=root)
+    files.copy(source=snapshot, source_dir=Path("."), destination=root)
     app = root / "environment/app"
-    files.copy(source=history, source_dir=Path("."), destination=app / "history")
+    files.copy(source=history_tar, source_dir=Path("."), destination=app / "history")
     (app / "output").mkdir()
     harbor.install_output_verifier(root)
     (root / "job.yaml").write_bytes(job_yaml)
@@ -130,3 +146,35 @@ Before finishing, verify that /app/output/KNOWLEDGE.md exists and contains
 nonblank UTF-8 Markdown.
 """
     (root / "instruction.md").write_text(instruction)
+
+
+# Output interpretation
+
+def read_distiller(job: Path, metadata: JobMetadata) -> str:
+    """Read validated UTF-8 notes or explain why the next attempt is needed.
+
+    The archived artifacts/app/KNOWLEDGE.md contains the prior notes. Only
+    artifacts/app/output/KNOWLEDGE.md can replace them in the next snapshot.
+    """
+    if (metadata.get("rewards") or {}).get("reward") != 1:
+        raise InvalidDistillation("The verifier did not report the required reward of 1.")
+    if not metadata.get("app_artifacts_valid") or not metadata.get("trial_artifacts"):
+        raise InvalidDistillation("Harbor did not collect usable application artifacts.")
+
+    with files.temp_dir(prefix="adrevo-distiller-output-") as output:
+        files.copy(
+            source=job,
+            source_dir=files.trial_artifacts(metadata) / "app/output",
+            destination=output,
+            include=("KNOWLEDGE.md",),
+        )
+        knowledge = output / "KNOWLEDGE.md"
+        if not knowledge.is_file():
+            raise InvalidDistillation("The output file KNOWLEDGE.md was missing.")
+        try:
+            text = knowledge.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise InvalidDistillation("KNOWLEDGE.md was not valid UTF-8.") from exc
+        if not text.strip():
+            raise InvalidDistillation("KNOWLEDGE.md was blank.")
+        return text

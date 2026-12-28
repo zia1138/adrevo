@@ -16,19 +16,12 @@ in search.json links best.tar.gz to its source job.
 from collections.abc import Iterable
 from itertools import count
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from loguru import logger
 
 from adrevo import files
 from adrevo.config import AdrevoConfig, Tier
 from adrevo.records import JobKind, JobMetadata, RaceSummary
-
-
-# These files travel independently of the implementation on restart or distillation.
-KNOWLEDGE_PATHS = ("KNOWLEDGE.md",)
-# All roles share the same project instructions throughout the search.
-INSTRUCTION_PATHS = ("OBJECTIVE.md", "PLANNER.md", "DISTILLER.md")
 
 
 def _clear_job_files(app: Path) -> None:
@@ -47,12 +40,20 @@ def write_bytes(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-class InvalidDistillation(ValueError):
-    """A retryable problem with the distiller's collected output."""
-
-
 class Archive:
     """Driver-owned search state and persistence. Never send this object to Ray.
+
+    How the driver changes the active snapshot:
+
+        Operation               Code        Knowledge          Score
+        Initialization          Starter     Starter            Unscored
+        promote                 Winner      Winner or prior    Winner
+        replace_knowledge       Unchanged   Distilled          Unchanged
+        reset_implementation    Starter     Latest             Unscored
+
+    Only promote can update the global best. Saving a job records evidence
+    without changing either snapshot. incumbent_id identifies the optimizer
+    that earned the current score, even after distillation changes the notes.
 
     job_history maps each Adrevo ID to the job metadata also stored in
     adrevo_metadata.json. race_history holds one summary per completed
@@ -79,16 +80,21 @@ class Archive:
         self.race_history: list[RaceSummary] = []  # Completed race summaries across all tiers.
 
         # Workers build their own tasks from these shared input snapshots.
-        self.initial = self.save_initial(config.task)  # Immutable starter inputs.
-        self.incumbent = self.initial  # Inputs for the next race.
+        self.initial_snapshot = self.save_initial(config.task)  # Immutable starter inputs.
+        self.incumbent_snapshot = self.initial_snapshot  # Inputs for the next race.
 
         # Keys into job_history for the active jobs.
-        self.incumbent_id: str | None = None  # Parent for the next race.
+        self.incumbent_id: str | None = None  # Job that scored the active code, if any.
         self.best_id: str | None = None  # Source job for best.tar.gz.
 
     @property
+    def next_race_number(self) -> int:
+        """Planning and optimization share this number until search records the race."""
+        return len(self.race_history) + 1
+
+    @property
     def incumbent_score(self) -> float | None:
-        """Score the next race must improve on to advance this tier."""
+        """Score to beat for progress in the next race, or None after a restart."""
         return self.job_history[self.incumbent_id]["score"] if self.incumbent_id else None
 
     @property
@@ -113,8 +119,7 @@ class Archive:
         The full environment/ tree is copied, including other Docker build inputs.
         Cleanup runs on the temporary copy and leaves the project untouched.
         """
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
+        with files.temp_dir(prefix="adrevo-initial-") as root:
             files.copy(
                 source=task,
                 source_dir=Path("."),
@@ -122,9 +127,9 @@ class Archive:
                 include=("task.toml", "environment", "tests", "solution"),
             )
             _clear_job_files(root / "environment/app")
-            data = files.pack(root)
-        write_bytes(self.root / "initial.tar.gz", data)
-        return data
+            snapshot = files.pack(root)
+        write_bytes(self.root / "initial.tar.gz", snapshot)
+        return snapshot
 
     def promote(self, job_id: str) -> None:
         """Promote the winner's collected app into the next task's environment.
@@ -145,11 +150,10 @@ class Archive:
             raise ValueError(f"Cannot promote unscored job {job_id}")
 
         logger.info("{} | promoting verified implementation with score {}", job_id, score)
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            files.copy(source=self.incumbent, source_dir=Path("."), destination=root)
+        with files.temp_dir(prefix="adrevo-promote-") as root:
+            files.copy(source=self.incumbent_snapshot, source_dir=Path("."), destination=root)
             app = root / "environment/app"
-            instructions = {name: (app / name).read_bytes() for name in INSTRUCTION_PATHS}
+            instructions = {name: (app / name).read_bytes() for name in files.INSTRUCTION_PATHS}
             knowledge = app / "KNOWLEDGE.md"
             previous_knowledge = knowledge.read_bytes() if knowledge.is_file() else None
 
@@ -175,103 +179,49 @@ class Archive:
                 files.remove(knowledge)
                 if previous_knowledge is not None:
                     knowledge.write_bytes(previous_knowledge)
-            self.incumbent = files.pack(root)
+            self.incumbent_snapshot = files.pack(root)
 
         self.incumbent_id = job_id
         best_score = self.best_score
         if best_score is None or score > best_score:
-            write_bytes(self.root / "best.tar.gz", self.incumbent)
+            write_bytes(self.root / "best.tar.gz", self.incumbent_snapshot)
             self.best_id = job_id
             logger.info("{} | saved new global best {} to best.tar.gz", job_id, score)
 
     def reset_implementation(self) -> None:
-        """Carry the latest knowledge into a fresh copy of the starter code.
+        """Restore starter code and copy the latest knowledge directly into it.
 
-        Incumbent environment/app/KNOWLEDGE.md -> <temp>/KNOWLEDGE.md
-        <temp>/KNOWLEDGE.md -> new incumbent environment/app/KNOWLEDGE.md
-
-        The second copy starts from self.initial. This preserves the latest
-        knowledge even if distillation changed it after the last scored job.
+        Both snapshots store knowledge under environment/app/. Clear starter
+        notes first so files absent from the incumbent stay absent.
         """
-        with TemporaryDirectory() as directory:
-            knowledge = Path(directory)
-            files.copy(
-                source=self.incumbent,
-                source_dir=files.TASK_ENVIRONMENT / "app",
-                destination=knowledge,
-                include=KNOWLEDGE_PATHS,
-            )
-            self.incumbent = self._with_knowledge(self.initial, knowledge)
-        # No optimization job has scored this fresh starting point yet.
-        self.incumbent_id = None
-
-    def replace_knowledge(self, job_id: str) -> None:
-        """Install the distiller's deliverable while retaining the scored code.
-
-        Within the archived job, artifacts/app/KNOWLEDGE.md holds the agent's copy of
-        the prior knowledge, if present. The requested replacement is one directory deeper:
-
-            artifacts/app/output/KNOWLEDGE.md -> <temp>/output/KNOWLEDGE.md
-            <temp>/output/KNOWLEDGE.md -> incumbent environment/app/KNOWLEDGE.md
-
-        InvalidDistillation leaves the incumbent and race record untouched.
-        """
-        record = self.job_history[job_id]
-        if record["kind"] != "distiller":
-            raise ValueError(f"Expected a distiller job, got {job_id}")
-        if (record.get("rewards") or {}).get("reward") != 1:
-            raise InvalidDistillation("The verifier did not report the required reward of 1.")
-        if not record.get("app_artifacts_valid") or not record.get("trial_artifacts"):
-            raise InvalidDistillation("Harbor did not collect usable application artifacts.")
-
-        # Only selected files from output/ may enter the next task.
-        with TemporaryDirectory() as directory:
-            output = Path(directory) / "output"
-            files.copy(
-                source=self.job_path(job_id),
-                source_dir=files.trial_artifacts(record) / "app/output",
-                destination=output,
-                include=KNOWLEDGE_PATHS,
-            )
-            knowledge = output / "KNOWLEDGE.md"
-            if not knowledge.is_file():
-                raise InvalidDistillation("The output file KNOWLEDGE.md was missing.")
-            try:
-                text = knowledge.read_text(encoding="utf-8")
-            except UnicodeDecodeError as exc:
-                raise InvalidDistillation("KNOWLEDGE.md was not valid UTF-8.") from exc
-            if not text.strip():
-                raise InvalidDistillation("KNOWLEDGE.md was blank.")
-            self.incumbent = self._with_knowledge(self.incumbent, output)
-        self.race_history[-1]["distillation_id"] = job_id
-
-    @staticmethod
-    def _with_knowledge(snapshot: bytes, source: Path) -> bytes:
-        """Install source/KNOWLEDGE.md at environment/app/KNOWLEDGE.md in a new snapshot.
-
-        The snapshot supplies the code and verifier. On restart it contains
-        starter code, while after distillation it contains the current incumbent.
-        Remove old knowledge first so deleted files cannot survive a directory copy.
-        """
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            files.copy(source=snapshot, source_dir=Path("."), destination=root)
+        with files.temp_dir(prefix="adrevo-reset-") as root:
+            files.copy(source=self.initial_snapshot, source_dir=Path("."), destination=root)
             app = root / "environment/app"
-            for name in KNOWLEDGE_PATHS:
+            for name in files.KNOWLEDGE_PATHS:
                 files.remove(app / name)
             files.copy(
-                source=source,
-                source_dir=Path("."),
+                source=self.incumbent_snapshot,
+                source_dir=Path("environment/app"),
                 destination=app,
-                include=KNOWLEDGE_PATHS,
+                include=files.KNOWLEDGE_PATHS,
             )
-            return files.pack(root)
+            self.incumbent_snapshot = files.pack(root)
+        self.incumbent_id = None
+
+    def replace_knowledge(self, knowledge: str) -> None:
+        """Install validated distiller output while retaining the scored code."""
+        with files.temp_dir(prefix="adrevo-knowledge-") as root:
+            files.copy(source=self.incumbent_snapshot, source_dir=Path("."), destination=root)
+            path = root / "environment/app/KNOWLEDGE.md"
+            files.remove(path)
+            path.write_bytes(knowledge.encode("utf-8"))
+            self.incumbent_snapshot = files.pack(root)
 
     # Archived Harbor jobs
 
     def create_metadata(
         self, kind: JobKind, job_yaml_path: Path, tier: Tier | None = None,
-        worker_id: int | None = None,
+        worker_id: int | None = None, *, attempt: int = 1,
     ) -> JobMetadata:
         """Allocate a new job ID and create the job record before submission.
 
@@ -287,13 +237,13 @@ class Archive:
         record: JobMetadata = {
             "id": f"{next(self.sequence):06d}-{kind}", "kind": kind,
             "job_yaml_name": job_yaml_path.name, "score": None,
-            "task_environment": str(files.TASK_ENVIRONMENT), "trial_artifacts": None,
+            "attempt": attempt, "trial_artifacts": None,
         }
         if worker_id is not None:
             record["worker_id"] = worker_id
         if tier is not None:
             record["tier"] = tier.name
-            record["race"] = len(self.race_history) + 1
+            record["race"] = self.next_race_number
             record["parent_id"] = self.incumbent_id
             record["parent_score"] = self.incumbent_score
         return record
@@ -301,22 +251,18 @@ class Archive:
     def job_path(self, job_id: str) -> Path:
         return self.root / "jobs" / f"{job_id}.tar.gz"
 
-    def load_job(self, job_id: str) -> bytes:
-        """Return the archived job, including its original inputs and collected output."""
-        return self.job_path(job_id).read_bytes()
-
-    def save_job(self, data: bytes, metadata: JobMetadata) -> None:
+    def save_job(self, job_tar: bytes, metadata: JobMetadata) -> None:
         """Save the packed task and index the worker's returned metadata by Adrevo ID.
 
         The same record is already inside the tarball as adrevo_metadata.json.
         Its Harbor paths are relative to the tarball root, so reading a trial's
         artifacts starts inside this job, not in the driver's jobs/ directory.
         """
-        write_bytes(self.job_path(metadata["id"]), data)
+        write_bytes(self.job_path(metadata["id"]), job_tar)
         self.job_history[metadata["id"]] = metadata
         logger.info(
             "{} | archived {:.2f} MiB | {} | model {} | reward {} | score {}",
-            metadata["id"], len(data) / (1024 * 1024), metadata.get("status"),
+            metadata["id"], len(job_tar) / (1024 * 1024), metadata.get("status"),
             metadata.get("model"), (metadata.get("rewards") or {}).get("reward"), metadata["score"],
         )
 
@@ -329,9 +275,9 @@ class Archive:
         """
         completed: list[JobMetadata] = []
         first_error = None
-        for data, metadata in results:
+        for job_tar, metadata in results:
             try:
-                self.save_job(data, metadata)
+                self.save_job(job_tar, metadata)
             except OSError as exc:
                 if first_error is None:
                     first_error = exc
@@ -343,10 +289,6 @@ class Archive:
         return completed
 
     # Race history and search summary
-
-    def record_race(self, result: RaceSummary) -> None:
-        """Include this decision in history before any distillation or restart."""
-        self.race_history.append(result)
 
     def save_summary(self) -> None:
         """Write search.json with race summaries and optional job IDs.

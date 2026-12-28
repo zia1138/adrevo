@@ -1,7 +1,8 @@
 """Coordinate cancellation and collect Ray results in submission order.
 
-Each worker returns two references, one for the job tarball and one for
-metadata. The driver can inspect scores before fetching large artifacts.
+The driver sets a shared Ray actor's stop flag. Workers poll it while
+running Harbor. The driver receives separate references for the job tarball
+and metadata so it can inspect scores before fetching large artifacts.
 """
 
 from collections.abc import Iterator
@@ -53,34 +54,33 @@ def get_with_polling(ref):
 
 
 def collect_jobs(jobs: list, stop_signal) -> Iterator[tuple[bytes, JobMetadata]]:
-    """Yield jobs in submission order, draining the group before reporting errors.
+    """Yield jobs in submission order, draining the group before reporting Ray errors.
 
+    This generator fetches one job at a time as Archive.save_jobs consumes it.
+    Return worker status unchanged so each role decides which results to retry.
     On Ctrl-C, signal the workers and resume waiting for the same job. Let the
     archive save each returned tarball before propagating the interrupt.
     """
     errors = []
     interrupted = False
-    index = 0
-    while index < len(jobs):
-        data_ref, metadata_ref = jobs[index]
-        try:
-            metadata = get_with_polling(metadata_ref)
-            data = get_with_polling(data_ref)
-        except KeyboardInterrupt:
-            if interrupted:
-                raise
-            interrupted = True
-            logger.info("Interrupt received | stopping {} remaining jobs", len(jobs) - index)
-            request_stop(stop_signal)
-            continue  # The worker still owns its files until teardown and packaging finish.
-        except ray.exceptions.RayError as exc:
-            errors.append(exc)
-        else:
-            yield data, metadata
-            # An exhausted optimizer contributes no score. Keep its peers' results.
-            if metadata.get("status") == "worker_error" and metadata["kind"] != "optimizer":
-                errors.append(RuntimeError(f"{metadata['id']}: {metadata.get('error')}"))
-        index += 1
+    for index, (job_tar_ref, metadata_ref) in enumerate(jobs):
+        while True:
+            try:
+                metadata = get_with_polling(metadata_ref)
+                job_tar = get_with_polling(job_tar_ref)
+            except KeyboardInterrupt:
+                if interrupted:
+                    raise
+                interrupted = True
+                logger.info("Interrupt received | stopping {} remaining jobs", len(jobs) - index)
+                request_stop(stop_signal)
+                # Wait for this same worker to finish teardown and packaging.
+            except ray.exceptions.RayError as exc:
+                errors.append(exc)
+                break
+            else:
+                yield job_tar, metadata
+                break
 
     if interrupted:
         raise KeyboardInterrupt

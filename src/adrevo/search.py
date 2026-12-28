@@ -1,4 +1,16 @@
-"""Follow named tier transitions while keeping one global race budget."""
+"""Run a tiered search over reusable Harbor task snapshots.
+
+The driver keeps the starter task (initial_snapshot) and the next race's
+inputs (incumbent_snapshot) in memory. best.tar.gz preserves the highest
+scoring implementation across all tiers and restarts.
+
+Each race starts with a plan and a set of optimizers working from the
+same snapshot. The driver ranks their archived results, then applies the
+tier's transition policy to the implementation and accumulated knowledge.
+
+A restart clears the incumbent score. The next valid solution establishes
+a new baseline, even when the global best is higher.
+"""
 
 from dataclasses import asdict
 
@@ -30,16 +42,17 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
                 group.race_seconds, group.stop_policy, group.grace_seconds,
             )
 
-    for number in range(1, config.max_races + 1):
+    while archive.next_race_number <= config.max_races:
+        # 1. Plan and optimize from the current incumbent.
+        number = archive.next_race_number
         logger.info(
             "Race {}/{} | tier {} | incumbent {} | score {} | global best {}",
             number, config.max_races, tier.name, archive.incumbent_id or "starter",
             archive.incumbent_score, archive.best_score,
         )
-
-        # Adopt the winning implementation and its knowledge. The first valid result
-        # after a restart establishes a new baseline even below the global best.
         result = race(archive, tier)
+
+        # 2. Promote an improvement or advance the stagnation policy.
         if result["improved"] and result["winner"] is not None:
             archive.promote(result["winner"])
             stagnation = 0
@@ -54,10 +67,10 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
             result["trigger"] = "stagnation"
             result["stagnation_step"] = step
 
-        # Record the triggering race before selecting evidence for distillation.
+        # 3. Record the race and transition so distillation can see this race.
         result["consecutive_failures"] = stagnation
         result["transition"] = asdict(action)
-        archive.record_race(result)
+        archive.race_history.append(result)
         archive.save_summary()
         logger.info(
             "Race {} | {} | winner {} | score {} | best {} | consecutive misses {} | "
@@ -66,7 +79,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
             archive.best_score, stagnation, tier.name, action.tier, action.distill, action.restart,
         )
 
-        # Learn from the just-completed experiments before discarding any code.
+        # 4. Distill before a restart so the starter code inherits the latest knowledge.
         if action.distill != "none":
             distill(archive, action.distill)
         if action.restart:
@@ -75,6 +88,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         if action.distill != "none" or action.restart:
             archive.save_summary()
 
+        # 5. Carry consecutive misses forward only when staying in the same tier.
         if action.tier != tier.name:
             stagnation = 0
         tier = tiers[action.tier]

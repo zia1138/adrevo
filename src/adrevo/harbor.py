@@ -30,13 +30,10 @@ to Harbor and may be incomplete or absent after cancellation.
 """
 
 import math
-import os
 import shutil
 import subprocess
-from collections.abc import Generator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
 import yaml
@@ -48,7 +45,6 @@ from harbor.models.trial.result import TrialResult
 from loguru import logger
 
 from adrevo import files, parallel
-from adrevo.archive import INSTRUCTION_PATHS
 from adrevo.records import JobMetadata
 
 
@@ -62,7 +58,7 @@ def validate_task(root: Path) -> None:
             raise ValueError(f"Missing base task file {root / name}")
 
     app = root / "environment/app"
-    for name in INSTRUCTION_PATHS:
+    for name in files.INSTRUCTION_PATHS:
         instruction = app / name
         if instruction.is_symlink() or not instruction.is_file() or not instruction.read_text().strip():
             raise ValueError(f"Provide a nonempty instruction file at {instruction}")
@@ -108,22 +104,7 @@ def install_output_verifier(root: Path) -> None:
     verifier.chmod(0o755)
 
 
-@contextmanager
-def temp_dir(prefix: str | None = None) -> Generator[Path]:
-    """Yield a resolved working directory, persisting under ADREVO_DEBUG_DIR if set."""
-    debug_root = os.environ.get("ADREVO_DEBUG_DIR")
-    if debug_root:
-        debug_path = Path(debug_root).resolve()
-        debug_path.mkdir(parents=True, exist_ok=True)
-        dir_arg: str | None = str(debug_path)
-    else:
-        dir_arg = None
-
-    with TemporaryDirectory(prefix=prefix, dir=dir_arg, delete=not debug_root) as directory:
-        yield Path(directory).resolve()
-
-
-def _parse_job_yaml(job_yaml: bytes, source: str = "Job YAML") -> dict:
+def _parse_job_yaml(job_yaml: bytes, source: str) -> dict:
     """Read a Harbor v2 job with exactly one agent from the project."""
     job = yaml.safe_load(job_yaml)
     if not isinstance(job, dict) or job.get("schema_version") != 2:
@@ -134,15 +115,6 @@ def _parse_job_yaml(job_yaml: bytes, source: str = "Job YAML") -> dict:
     if not (agents[0].get("name") or agents[0].get("import_path")):
         raise ValueError(f"{source} needs an agent name or import_path")
     return job
-
-
-def describe_agent(job_yaml: bytes) -> dict[str, str | None]:
-    """Expose only the harness and model to the portfolio planner."""
-    agent = _parse_job_yaml(job_yaml)["agents"][0]
-    return {
-        "harness": agent.get("name") or agent.get("import_path"),
-        "model": agent.get("model_name"),
-    }
 
 
 def package_job(root: Path, metadata: JobMetadata) -> bytes:
@@ -233,14 +205,7 @@ def read_result(jobs: Path, metadata: JobMetadata) -> None:
     tree exists. Multiple matches raise an error. A malformed result can
     still supply paths because we record them before parsing the JSON.
 
-    Possible values of metadata["status"] after this step:
-        cancelled_before_start: The worker skipped launching Harbor.
-        interrupted: The worker requested interruption and found no result.
-        missing_result: No result appeared after a normal launch.
-        invalid_result: Harbor's TrialResult could not parse the result.
-        unverified: The result parsed but lacked a finished, valid verifier result.
-        verified: The verifier reported rewards, possibly for an invalid solution.
-
+    See JobStatus in records.py for the possible execution outcomes.
     SIGTERM can arrive after verification, so interrupted=True and a status
     of "verified" can coexist. The archive retains the raw Harbor output.
     """
@@ -301,58 +266,21 @@ def read_result(jobs: Path, metadata: JobMetadata) -> None:
 
 
 def execute(root: Path, metadata: JobMetadata, stop_signal) -> None:
-    """Run a planner, optimizer or distiller job. Return None and change two things:
+    """Run Harbor from the prepared task root and update metadata in place.
 
-    1. On disk, Harbor runs from the prepared task root and creates jobs/.
-       The input environment/app/ stays in place. A completed run adds:
+    Inputs remain at root/ alongside the new jobs/ directory.
 
-           root/jobs/<job>/<trial>/result.json
-           root/jobs/<job>/<trial>/artifacts/app/
+        Before    task.toml, instruction.md, job.yaml, environment/, tests/
+        After     jobs/<job>/<trial>/result.json
+                  jobs/<job>/<trial>/artifacts/app/
 
-    2. In memory, update the caller's metadata dict with process details,
-       the relative paths above, the trial UUID and verifier results.
-       read_result() derives paths from the location of result.json and
-       reads the UUID from its contents. Early failures may leave no files.
+    _run_harbor records process timing and cancellation. read_result records
+    trial identity, paths and rewards. A stop can leave partial output or no
+    jobs/ tree, but any verified result can still be used. Execution errors
+    set status to worker_error. See JobMetadata in records.py for the fields.
 
-    The driver supplies the Adrevo job ID, task kind, job
-    YAML filename, worker slot and provenance. Those fields survive unchanged.
-    The caller then uses package_job() to persist the record and files.
-
-    Process and outcome:
-        elapsed_sec: Wall-clock seconds spent running Harbor, including teardown.
-        exit_code: Subprocess return code, or None if unavailable.
-        interrupted: Whether the worker requested SIGTERM during execution.
-        status: Outcome from read_result, or "worker_error" on an exception.
-        retryable_error: Whether Harbor allows retrying all recorded errors on an unverified trial.
-        error: Exception message, present only for "worker_error".
-
-    Harbor result (None when unavailable):
-        harbor_job_dir: Harbor job directory relative to the worker's task root.
-        trial_artifacts: Collected output directory relative to the same root.
-        harbor_trial_dir: Trial path relative to the job archive root, "jobs/<job>/<trial>".
-        harbor_trial_id: Harbor's trial UUID, distinct from Adrevo's metadata["id"].
-        agent: Agent harness name reported by Harbor.
-        model: Model name reported by Harbor.
-        cost_usd: Finite token cost reported by Harbor, in US dollars.
-        rewards: Dict of finite verifier metrics, or None without verification.
-
-    Artifact and score checks:
-        app_artifacts_valid: Whether artifacts/app under harbor_trial_dir is a real
-            directory containing at least one regular, non-symlink file.
-        score: Always None on return. Only run_optimizer fills it later.
-
-    For example, a verified circle packing trial might have rewards
-    {"valid": 1, "reward": 2.51}. With a collected application,
-    run_optimizer then sets score to 2.51. A verified trial with valid=0
-    keeps score=None. Planning and distillation check rewards["reward"]
-    and read their output files separately. They never set a score.
-
-    If execution fails early, some fields may be absent. The exception
-    handler records status="worker_error", error and rewards=None.
-
-    A stop before launch leaves no jobs/ tree. During execution we send
-    SIGTERM, wait for teardown and inspect any result Harbor wrote. An
-    interrupted job can still have verified rewards and usable artifacts.
+    The optimizer computes its score before packaging. The planner and
+    distiller drivers validate their output files after archival.
     """
     metadata["score"] = None
     try:
