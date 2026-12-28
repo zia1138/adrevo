@@ -1,46 +1,17 @@
 # Circle packing
 
-## Objective
+Beat the starting `combined_score`. Pack 26 non-overlapping circles inside
+the unit square and maximize the sum of their radii.
 
-Maximize the sum of the radii of 26 non-overlapping circles inside the unit
-square. A higher `combined_score` is better only when `correct` is true.
-
-## Constraints and submission
-
-- Keep each circle entirely inside the square. The distance between any two
-  centers must be at least the sum of their radii.
-- Use finite coordinates and finite, nonnegative radii.
-- Keep the solution in `main.py`. Aim for a runtime under 30 seconds.
-  The program must finish within 2 minutes.
-- Running `main.py` must write `circle_packing.json` with `centers` as 26
-  pairs of coordinates and `radii` as 26 corresponding numbers.
-- The verifier reruns the submitted source. Make results reproducible and
-  leave the best valid implementation in `main.py`.
-- Use fixed random seeds if employing stochastic methods for reproducibility.
-
-## Local evaluation
-
-To measure the baseline or a change, run both commands in the application
-directory. The first generates the packing. The second scores the JSON already
-on disk, so running it alone can report a stale result.
+Run this in `/app` now. Record `combined_score` as your fixed baseline.
 
 ```bash
-uv run python main.py
-uv run python evaluate.py
+uv run python main.py && uv run python evaluate.py && cat results.json
 ```
 
-Inspect `results.json` for `correct`, `combined_score` and any `error`. Keep
-the evaluator unchanged.
+1. **Rewrite `main.py`** to try a new idea. Leave `evaluate.py` unchanged.
+2. **Run the command again.** Check `correct` and `combined_score`.
+3. **If `correct` is true and `combined_score` beats the baseline, keep this version and stop.**
+4. **Otherwise, go straight back to step 1.** Keep experiments short. Repeat until you win.
 
-## Limit Experiment Time
-
-To ensure an experiment ends within a reasonable time frame, kill the run if it exceeds
-45 seconds.
-
-## Stopping criterion
-
-Before editing `main.py`, run both evaluation commands and record the starting
-`combined_score` from `results.json`. Keep this baseline fixed for the trial.
-After each change, rerun both commands. As soon as `correct` is true and
-`combined_score` strictly exceeds the baseline, leave that version in
-`main.py` and stop. Do not run further experiments.
+Your solution must run within 300 seconds so devise an efficient algorithm.

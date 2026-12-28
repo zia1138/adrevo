@@ -144,8 +144,12 @@ Inspect the implementation, /app/KNOWLEDGE.md if present, and any prior
 race results in /app/history/. Treat these inputs as read-only evidence.
 Do not implement changes or run the evaluator. {target}
 
-Plan {len(job_names)} complementary strategies for these optimizer slots:
+Plan {len(job_names)} distinct strategies, one for each optimizer slot:
 {assignments}
+
+Every strategy must explore a different hypothesis or technique, even when
+workers use the same model. Rewording an idea, changing a random seed, or
+making minor parameter adjustments does not count as a distinct strategy.
 
 Write a Markdown strategy to /app/output/<worker_id>.md for each worker
 without one, using IDs 0 through {len(job_names) - 1}. Each worker sees only its own strategy.
@@ -161,11 +165,14 @@ The previous portfolio was incomplete. In /app/output/:
 - Missing or blank: {", ".join(missing)}
 
 Read and preserve all accepted files. Write only the missing or blank files,
-choosing strategies that complement the existing ones.
+giving each a distinct approach that differs from every accepted strategy
+and every other new strategy.
 """
     instruction += f"""
 Before finishing, check that /app/output/ contains all {len(job_names)} required
 numbered Markdown files and that each contains a nonblank strategy.
+Compare the core ideas across all files. If two workers would run essentially
+the same experiment, rewrite a new strategy to give them distinct approaches.
 """
     (root / "instruction.md").write_text(instruction)
 

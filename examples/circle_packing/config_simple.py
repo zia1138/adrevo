@@ -18,8 +18,9 @@ def get_adrevo_config() -> AdrevoConfig:
         tiers=(
             Tier(
                 name="simple",
-                assignments=(Assignment(job, 1),),
-                race_seconds=600,
+                assignments=(Assignment(job, 2),),
+                race_seconds=300,
+                grace_seconds=5,
                 on_progress=Transition("simple"),
                 on_stagnation=(Transition("simple"),),
             ),

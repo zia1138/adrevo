@@ -104,29 +104,34 @@ def build_optimizer(
         f"The verified starting score is {parent_score}."
         if parent_score is not None else "There is no verified starting score yet."
     )
-    (root / "instruction.md").write_text(f"""Improve the implementation in /app.
+    (root / "instruction.md").write_text(f"""Read /app/OBJECTIVE.md first. Follow its constraints, evaluation procedure,
+stopping criterion and submission requirements. {target}
 
-Read /app/OBJECTIVE.md first. Follow its constraints, evaluation procedure,
-stopping criterion and submission requirements. Read /app/KNOWLEDGE.md if
-present and use prior findings to plan your experiments. {target}
+Read /app/KNOWLEDGE.md if present. Use prior findings to guide your work.
 
 ## Suggested strategy
 
 {strategy}
 
-## Experiment and submit
+Use this strategy as a starting point. Adapt it as you learn.
+OBJECTIVE.md takes precedence if the strategy conflicts with it.
 
-Treat the strategy as a starting hypothesis. Adapt or abandon it as evidence
-warrants. Measure the baseline, evaluate changes locally and retain your best
-valid implementation. Stop experimenting as soon as the project's stopping
-criterion is met, even if the suggested strategy has more steps. Keep the
-evaluation criteria fixed. Harbor independently verifies the submission.
+## Guide the next experiment
 
-Create or update /app/KNOWLEDGE.md as you work. Record measured results,
-unsuccessful approaches, limitations and promising next steps. Distinguish
-observations from hypotheses and keep the notes concise.
-Leave OBJECTIVE.md, PLANNER.md and DISTILLER.md unchanged.
-The history/ and output/ directories are reserved for adrevo.
+Append concise findings to /app/KNOWLEDGE.md as you work. Create it if
+missing and preserve existing notes. Focus on what would change the next
+agent's choice of experiment.
+
+- What did you change? Include the settings or conditions that mattered.
+- What worked or failed? Compare local measurements with the starting
+  result when available. Mark inconclusive attempts as such.
+- What constraints, bottlenecks or trade-offs did you discover? Explain
+  when they apply and what evidence revealed them.
+- What should the next agent try or avoid, and why? Label hypotheses
+  separately from observations.
+
+Leave the evaluator, scoring rules, OBJECTIVE.md, PLANNER.md, DISTILLER.md,
+history/ and output/ unchanged.
 """)
 
 
