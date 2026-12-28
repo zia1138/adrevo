@@ -33,7 +33,7 @@ JobStatus = Literal[
 class JobMetadata(TypedDict):
     """Follow a single job from the driver to the Ray worker and back.
 
-    Archive.create_metadata() assigns the Adrevo ID and input provenance.
+    Archive.create_metadata() assigns the adrevo ID and input provenance.
     On the worker, harbor.execute() updates the record as Harbor writes
     jobs/<job>/<trial>/ beneath the task root.
     The directory names locate files. The trial's result.json supplies its UUID.
@@ -44,7 +44,7 @@ class JobMetadata(TypedDict):
     """
 
     # Assigned by the driver before submission.
-    id: str  # Adrevo job ID, e.g. 000002-optimizer.
+    id: str  # adrevo job ID, e.g. 000002-optimizer.
     kind: JobKind  # Operation this worker performs, planner, optimizer or distiller.
     job_yaml_name: str  # Filename of the reusable Harbor job YAML.
     worker_id: NotRequired[int]  # Optimizer slot and matching output/<slot>.md.
@@ -53,7 +53,7 @@ class JobMetadata(TypedDict):
     # Race jobs share a starting point. Distillation spans multiple races.
     race: NotRequired[int]  # One-based race number, matching RaceSummary.number.
     tier: NotRequired[str]  # Name of the worker group selected for this race.
-    parent_id: NotRequired[str | None]  # Incumbent's Adrevo job ID, or None on a fresh start.
+    parent_id: NotRequired[str | None]  # Incumbent's adrevo job ID, or None on a fresh start.
     parent_score: NotRequired[float | None]  # Score to beat, or None without a scored parent.
     # Planner and distiller attempts each get a job ID. An optimizer slot
     # keeps one ID and reports only the final attempt from its Ray worker.
@@ -97,7 +97,7 @@ class RaceSummary(TypedDict):
 
     # race() ranks the collected jobs, including verified results from teardown.
     optimizer_ids: list[str]  # One final job per slot in submission order.
-    winner: str | None  # Highest-scoring job's Adrevo ID, or None if no job qualified.
+    winner: str | None  # Highest-scoring job's adrevo ID, or None if no job qualified.
     score: float | None  # Winner's score, even if below the incumbent. None without a winner.
     improved: bool  # Winner established the first score or strictly beat the incumbent.
     stop_reason: str  # Monitoring ended with all_finished, deadline, first_win or grace.

@@ -126,7 +126,7 @@ Create or update /app/KNOWLEDGE.md as you work. Record measured results,
 unsuccessful approaches, limitations and promising next steps. Distinguish
 observations from hypotheses and keep the notes concise.
 Leave OBJECTIVE.md, PLANNER.md and DISTILLER.md unchanged.
-The history/ and output/ directories are reserved for Adrevo.
+The history/ and output/ directories are reserved for adrevo.
 """)
 
 

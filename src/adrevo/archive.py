@@ -55,7 +55,7 @@ class Archive:
     without changing either snapshot. incumbent_id identifies the optimizer
     that earned the current score, even after distillation changes the notes.
 
-    job_history maps each Adrevo ID to the job metadata also stored in
+    job_history maps each adrevo ID to the job metadata also stored in
     adrevo_metadata.json. race_history holds one summary per completed
     race in chronological order. For example, to inspect the most recent
     winner's verifier output, follow its ID back to the job record.
@@ -76,7 +76,7 @@ class Archive:
         (self.root / "jobs").mkdir()
 
         self.sequence = count(1)  # Next job number in submission order.
-        self.job_history: dict[str, JobMetadata] = {}  # Adrevo job ID to job metadata.
+        self.job_history: dict[str, JobMetadata] = {}  # adrevo job ID to job metadata.
         self.race_history: list[RaceSummary] = []  # Completed race summaries across all tiers.
 
         # Workers build their own tasks from these shared input snapshots.
@@ -252,7 +252,7 @@ class Archive:
         return self.root / "jobs" / f"{job_id}.tar.gz"
 
     def save_job(self, job_tar: bytes, metadata: JobMetadata) -> None:
-        """Save the packed task and index the worker's returned metadata by Adrevo ID.
+        """Save the packed task and index the worker's returned metadata by adrevo ID.
 
         The same record is already inside the tarball as adrevo_metadata.json.
         Its Harbor paths are relative to the tarball root, so reading a trial's

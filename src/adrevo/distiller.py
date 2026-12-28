@@ -125,7 +125,7 @@ Read /app/OBJECTIVE.md for the fixed requirements. Inspect the implementation
 and read /app/KNOWLEDGE.md if present. Do not implement changes or run the
 evaluator. Treat the application and history as read-only evidence.
 
-Review /app/history/<job-id>/KNOWLEDGE.md for each optimizer. Adrevo appends
+Review /app/history/<job-id>/KNOWLEDGE.md for each optimizer. adrevo appends
 the final Verified outcome section. Distinguish verified findings from hypotheses.
 Interruption without a verified score gives no verdict on a strategy.
 

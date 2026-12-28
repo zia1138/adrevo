@@ -25,7 +25,7 @@ under the same root. Harbor chooses both directory names.
 
 package_job() adds root/adrevo_metadata.json and packs the entire root
 before cleanup. The driver saves those bytes as jobs/<adrevo-id>.tar.gz.
-The outer filename identifies the Adrevo job. The inner jobs/ tree belongs
+The outer filename identifies the adrevo job. The inner jobs/ tree belongs
 to Harbor and may be incomplete or absent after cancellation.
 """
 

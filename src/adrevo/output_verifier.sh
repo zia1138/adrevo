@@ -1,5 +1,5 @@
 #!/bin/sh
-# Adrevo checks the role-specific filenames and contents after artifact collection.
+# adrevo checks the role-specific filenames and contents after artifact collection.
 set -eu
 mkdir -p /logs/verifier
 if [ -n "$(find /app/output -type f -size +0c -print -quit)" ]; then
