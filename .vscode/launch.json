@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug adrevo: circle packing",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/.venv/bin/adrevo",
+      // Start a local Ray head first with `uv run ray start --head`.
+      // These options connect to it and enable Ray task debugging.
+      "args": [
+        "run",
+        "examples/circle_packing",
+        "--config",
+        "config_simple.py",
+        "--verbose",
+        "--ray-address",
+        "auto",
+        "--ray-debug"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "ADREVO_DEBUG_DIR": "./adrevo_debug"
+      },
+      "console": "integratedTerminal",
+      "justMyCode": true
+    }
+  ]
+}

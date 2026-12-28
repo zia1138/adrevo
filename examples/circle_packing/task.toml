@@ -1,0 +1,13 @@
+schema_version = "1.4"
+
+[[artifacts]]
+source = "/app"
+exclude = [".venv", "__pycache__", ".git", "circle_packing.json", "results.json"]
+
+[agent]
+user = "agent"
+timeout_sec = 360.0
+
+[verifier]
+user = "root"
+timeout_sec = 45.0

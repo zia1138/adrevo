@@ -1,20 +1,11 @@
 """Evaluator for circle packing (n=26 circles in a unit square)."""
 
 import json
-import subprocess
 from pathlib import Path
 
 import numpy as np
-import typer
 
 N = 26
-
-app = typer.Typer()
-
-
-@app.callback()
-def main() -> None:
-    """Evaluate circle-packing implementations."""
 
 
 def validate_packing(centers, radii, atol=1e-10):
@@ -28,8 +19,8 @@ def validate_packing(centers, radii, atol=1e-10):
     if radii.shape != (N,):
         return False, f"Radii shape incorrect. Expected ({N},), got {radii.shape}"
 
-    if np.any(np.isnan(centers)) or np.any(np.isnan(radii)):
-        return False, "NaN values in output"
+    if not np.all(np.isfinite(centers)) or not np.all(np.isfinite(radii)):
+        return False, "Non-finite values in output"
 
     if np.any(radii < 0):
         return False, f"Negative radii found at indices: {np.where(radii < 0)[0]}"
@@ -52,35 +43,10 @@ def validate_packing(centers, radii, atol=1e-10):
     return True, None
 
 
-@app.command()
-def run(
-    evo_dir: Path = typer.Argument(
-        ...,
-        exists=True,
-        file_okay=False,
-        dir_okay=True,
-        readable=True,
-        help="Directory containing the circle-packing implementation.",
-    ),
-) -> None:
-    """Run and evaluate a circle-packing implementation."""
-    output_file = evo_dir / "circle_packing.json"
+def main() -> None:
+    """Score circle_packing.json in the current directory."""
     try:
-        output_file.unlink(missing_ok=True)
-        subprocess.run(
-            [
-                "uv",
-                "run",
-                "-qq",
-                "--directory",
-                str(evo_dir),
-                "python",
-                "main.py",
-            ],
-            check=True,
-        )
-
-        payload = json.loads(output_file.read_text(encoding="utf-8"))
+        payload = json.loads(Path("circle_packing.json").read_text(encoding="utf-8"))
         is_valid, error_msg = validate_packing(
             payload["centers"], payload["radii"]
         )
@@ -101,4 +67,4 @@ def run(
 
 
 if __name__ == "__main__":
-    app()
+    main()

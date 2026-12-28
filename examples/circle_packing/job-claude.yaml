@@ -1,0 +1,9 @@
+schema_version: 2
+
+tasks:
+  - path: ./
+
+agents:
+  - name: claude-code
+    model_name: anthropic/claude-sonnet-4-5
+    override_timeout_sec: 1200
