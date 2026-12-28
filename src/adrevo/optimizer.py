@@ -18,9 +18,6 @@ from adrevo import files, harbor, parallel
 from adrevo.records import JobMetadata
 
 
-# Driver orchestration lives in race.py so all slots can compete in parallel.
-
-
 # Ray worker
 
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
@@ -102,7 +99,7 @@ def build_optimizer(
     (root / "job.yaml").write_bytes(job_yaml)
     target = (
         f"The verified starting score is {parent_score}."
-        if parent_score is not None else "There is no verified starting score yet."
+        if parent_score is not None else "There is no verified starting score yet. If no implementation exists, create one."
     )
     (root / "instruction.md").write_text(f"""Read /app/OBJECTIVE.md first. Follow its constraints, evaluation procedure,
 stopping criterion and submission requirements. {target}

@@ -69,7 +69,11 @@ def validate_task(root: Path) -> None:
         raise ValueError(f"Expected an optional regular file at {knowledge}")
 
     # Promotion requires Harbor to collect the /app application.
-    path = root / "task.toml"
+    app_excludes(root / "task.toml")
+
+
+def app_excludes(path: Path) -> list[str]:
+    """Validate the /app mapping and return the patterns omitted during collection."""
     config = TaskConfig.model_validate_toml(path.read_text())
     for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
         if harbor_artifacts.effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
@@ -77,12 +81,12 @@ def validate_task(root: Path) -> None:
         if artifact.source.rstrip("/") == "/app":
             if artifact.destination not in (None, "app"):
                 raise ValueError(f"{path} must collect /app at artifacts/app")
-            return
+            return artifact.exclude
     raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
 
 
 def validate_job(job_yaml_path: Path) -> None:
-    """All roles run the supplied job verbatim from the extracted task root."""
+    """Validate each supplied role job for execution from the extracted task root."""
     job_yaml = job_yaml_path.read_bytes()
     job = JobConfig.model_validate(_parse_job_yaml(job_yaml, str(job_yaml_path)))
     if job.verifier.disable or job.install_only or job.source_jobs:

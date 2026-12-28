@@ -31,7 +31,7 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     job_yaml = job_yaml_path.read_bytes()
     # Every retry starts with the same evidence and original KNOWLEDGE.md.
     races = archive.race_history[-1:] if scope == "race" else archive.race_history
-    history_tar = build_history(archive, races)
+    history_tar = build_history(archive, races, include_diffs=True)
     previous_id = None
     feedback = None
     for attempt in range(1, config.distiller_attempts + 1):
@@ -107,7 +107,8 @@ def build_distiller(
         /app/OBJECTIVE.md                   fixed optimization requirements
         /app/DISTILLER.md                   how to consolidate evidence
         /app/KNOWLEDGE.md                   current findings, if present
-        /app/history/<job-id>/KNOWLEDGE.md  submitted notes plus verified outcome
+        /app/history/<job-id>/KNOWLEDGE.md  new notes, assignment and outcome
+        /app/history/<job-id>/changes.diff  optional final implementation changes
 
     The driver reads the replacement from the archived job at
     jobs/<job>/<trial>/artifacts/app/output/KNOWLEDGE.md.
@@ -121,16 +122,31 @@ def build_distiller(
 
     instruction = """You are the distiller. Follow /app/DISTILLER.md.
 
-Read /app/OBJECTIVE.md for the fixed requirements. Inspect the implementation
+Read /app/OBJECTIVE.md for the fixed requirements. Inspect any existing code
 and read /app/KNOWLEDGE.md if present. Do not implement changes or run the
 evaluator. Treat the application and history as read-only evidence.
 
-Review /app/history/<job-id>/KNOWLEDGE.md for each optimizer. adrevo appends
-the final Verified outcome section. Distinguish verified findings from hypotheses.
-Interruption without a verified score gives no verdict on a strategy.
+For each experiment in /app/history/, read KNOWLEDGE.md and any changes.diff.
+Separate the assigned strategy from what the agent reports trying and what
+survived in its final code. The diff compares that experiment's starting files
+with its submission. It may be truncated. A missing diff means no comparison
+is available. An empty change set cannot tell you what was tried and reverted.
 
-Write a complete, nonempty /app/output/KNOWLEDGE.md. Retain useful prior
-findings and include evidence for continuing or restarting the search.
+Read each "Experiment outcome" for independent results. An experiment may
+start without code or a verified score. If the starting score is unknown,
+report any verified score as an absolute result. Never assume a starting
+score of zero or claim a gain or regression without a measured comparison.
+
+Keep local measurements separate from verified results. A timeout or early
+stop without a score is inconclusive. If no solution passed the checks,
+summarize what blocked verification and suggest the simplest next step
+toward a valid implementation.
+
+Write a complete, nonempty /app/output/KNOWLEDGE.md. Preserve useful prior
+findings and remove repetition and obsolete advice. Explain what helped or
+blocked progress, under which conditions, and why. Identify constraints and
+costly dead ends. Recommend concrete next experiments, including what would
+justify retrying a failed approach. Label hypotheses and cite the evidence.
 Keep the objective and evaluation instructions in OBJECTIVE.md unchanged.
 """
     if feedback:
@@ -159,7 +175,7 @@ def read_distiller(job: Path, metadata: JobMetadata) -> str:
     if (metadata.get("rewards") or {}).get("reward") != 1:
         raise InvalidDistillation("The verifier did not report the required reward of 1.")
     if not metadata.get("app_artifacts_valid") or not metadata.get("trial_artifacts"):
-        raise InvalidDistillation("Harbor did not collect usable application artifacts.")
+        raise InvalidDistillation("No usable files were recovered from /app.")
 
     with files.temp_dir(prefix="adrevo-distiller-output-") as output:
         files.copy(

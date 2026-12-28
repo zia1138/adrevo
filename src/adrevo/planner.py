@@ -139,9 +139,10 @@ def build_planner(
     instruction = f"""You are the planner. Follow /app/PLANNER.md.
 
 Read /app/OBJECTIVE.md for the goal and constraints.
-Its implementation and evaluation instructions apply to optimizers only.
-Inspect the implementation, /app/KNOWLEDGE.md if present, and any prior
-race results in /app/history/. Treat these inputs as read-only evidence.
+Inspect any existing implementation, /app/KNOWLEDGE.md if present, and past
+experiments in /app/history/. Each experiment's KNOWLEDGE.md ends with
+the independent evaluation or an explanation of why no score is available.
+Treat these inputs as read-only evidence.
 Do not implement changes or run the evaluator. {target}
 
 Plan {len(job_names)} distinct strategies, one for each optimizer slot:

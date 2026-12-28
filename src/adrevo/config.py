@@ -20,8 +20,8 @@ class Transition:
     tier: str  # Next tier by name. Use the current name to stay in this tier.
     # Consolidate optimizer findings from the latest race or all completed
     # races, including earlier tiers and runs before a restart. "none" skips it.
-    distill: Literal["none", "race", "history"] = "none"
-    # Restore the starter code and clear its score, keeping the latest KNOWLEDGE.md.
+    distill: Literal["none", "race", "history"] = "race"
+    # Restore the starter files and clear the score, keeping the latest KNOWLEDGE.md.
     restart: bool = False
 
 

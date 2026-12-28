@@ -21,8 +21,8 @@ def get_adrevo_config() -> AdrevoConfig:
                 assignments=(Assignment(job, 2),),
                 race_seconds=300,
                 grace_seconds=5,
-                on_progress=Transition("simple"),
-                on_stagnation=(Transition("simple"),),
+                on_progress=Transition("simple", distill='none'),
+                on_stagnation=(Transition("simple", distill='race'),),
             ),
         ),
         # Stay in this tier and skip paid distillation on both progress and stalls.

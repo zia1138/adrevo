@@ -5,7 +5,7 @@ For optimizers, follow a submission through four checks:
     Verified   Harbor reported usable verifier rewards, even for a rejection.
     Valid      The benchmark reported valid=1.
     Scored     A valid submission has a finite reward and a collected app.
-    Improved   The winning score beats the incumbent or sets the first baseline.
+    Improved   The winning score beats the incumbent or establishes the first verified score.
 
 A race winner can tie or fall below the incumbent. After a restart, an
 improvement can still fall below the global best.

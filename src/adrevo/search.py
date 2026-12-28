@@ -8,8 +8,8 @@ Each race starts with a plan and a set of optimizers working from the
 same snapshot. The driver ranks their archived results, then applies the
 tier's transition policy to the implementation and accumulated knowledge.
 
-A restart clears the incumbent score. The next valid solution establishes
-a new baseline, even when the global best is higher.
+Starts and restarts are unscored. The first valid winner establishes the
+incumbent score. Restarts preserve the latest knowledge and global best.
 """
 
 from dataclasses import asdict
@@ -84,7 +84,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
             distill(archive, action.distill)
         if action.restart:
             archive.reset_implementation()
-            logger.info("Restored starter code with current knowledge and cleared the incumbent score")
+            logger.info("Restored starter files with current knowledge and cleared the incumbent score")
         if action.distill != "none" or action.restart:
             archive.save_summary()
 
