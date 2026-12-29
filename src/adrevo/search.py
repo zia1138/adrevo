@@ -88,8 +88,9 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         if action.distill != "none" or action.restart:
             archive.save_summary()
 
-        # 5. Carry consecutive misses forward only when staying in the same tier.
-        if action.tier != tier.name:
+        # 5. A fresh implementation starts at the first stagnation step, even
+        # when the same tier handles the next race.
+        if action.restart or action.tier != tier.name:
             stagnation = 0
         tier = tiers[action.tier]
 

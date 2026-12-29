@@ -36,7 +36,7 @@ class Tier:
     # over the current implementation, even if the global best is higher.
     on_progress: Transition
     # Each tie, regression or race without a valid result advances one step.
-    # Repeat the final step until progress or a tier change resets the sequence.
+    # Repeat the final step until progress, a restart or a tier change resets the sequence.
     on_stagnation: tuple[Transition, ...]
 
     race_seconds: float = 3600  # Optimization time budget after planning.
