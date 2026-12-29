@@ -59,7 +59,6 @@ def race(archive: Archive, tier: Tier) -> RaceSummary:
             len(jobs), tier.race_seconds, tier.stop_policy,
         )
         reason = wait_for_race_end(jobs, tier, archive.incumbent_score)
-        logger.info("Optimizer monitoring ended | {}", reason)
     except KeyboardInterrupt:
         logger.info("Interrupt received during race | stopping outstanding optimizers")
         raise
@@ -106,29 +105,60 @@ def wait_for_race_end(jobs: list, tier: Tier, incumbent_score: float | None) -> 
     while pending:
         remaining = deadline - monotonic()
         if remaining <= 0:
+            logger.info(
+                "{} expired | {} of {} optimizer results still pending",
+                "Grace period" if reason == "grace" else "Race deadline",
+                len(pending), len(jobs),
+            )
             return reason
         # Return to Python regularly for Ctrl-C. Only the deadline ends the race on timeout.
         ready, pending = ray.wait(pending, num_returns=1, timeout=min(remaining, 0.2))
         if not ready:
             continue
         metadata: JobMetadata = ray.get(ready[0])
+        score = metadata["score"]
         logger.info(
-            "{} | {} | score {} | {} pending",
-            metadata["id"], metadata.get("status"), metadata["score"], len(pending),
+            "{} | {} | {} | score {} | incumbent {} | {} of {} finished",
+            metadata["id"], metadata.get("status"), describe_result(metadata, incumbent_score),
+            score, incumbent_score, len(jobs) - len(pending), len(jobs),
         )
-        if reason != "grace" and improves(metadata["score"], incumbent_score):
+        # Report decisions only when a result arrives, never on the polling interval.
+        if reason != "grace" and improves(score, incumbent_score):
             if tier.stop_policy == "first_win":
+                logger.info("first_win | ending race | pending optimizers {}", len(pending))
                 return "first_win"
-            if tier.stop_policy == "grace":
+            if pending and tier.stop_policy == "grace":
                 grace_end = monotonic() + tier.grace_seconds
                 if grace_end < deadline:
                     deadline = grace_end
                     reason = "grace"
-                    logger.info(
-                        "{} improved the incumbent | grace period {}s",
-                        metadata["id"], tier.grace_seconds,
-                    )
+                    logger.info("Starting {}s grace period", tier.grace_seconds)
+                else:
+                    logger.info("Race deadline arrives within the grace period | keeping deadline")
+            if pending and tier.stop_policy == "finish":
+                logger.info("finish | keeping the original race deadline despite progress")
+        if pending:
+            logger.info(
+                "Continuing to wait | pending optimizers {} | {:.1f}s until {}",
+                len(pending), max(0, deadline - monotonic()),
+                "grace period ends" if reason == "grace" else "race deadline",
+            )
+    logger.info("All optimizers finished | total {}", len(jobs))
     return "all_finished"
+
+
+def describe_result(job: JobMetadata, incumbent_score: float | None) -> str:
+    """Explain each result against the same starting score, before winner selection."""
+    score = job["score"]
+    if score is None:
+        if (job.get("rewards") or {}).get("valid") == 0:
+            return "failed correctness checks"
+        return "no usable score"
+    if incumbent_score is None:
+        return "valid score with no incumbent"
+    if score == incumbent_score:
+        return "tied incumbent"
+    return "improved on incumbent" if score > incumbent_score else "regressed"
 
 
 def select_winner(jobs: list[JobMetadata]) -> JobMetadata | None:

@@ -1,7 +1,7 @@
 """Build temporary evidence from archived optimizer jobs on the driver.
 
-Both roles get each experiment's new notes, assignment and outcome. Only the
-distiller gets the implementation diff. Neither role receives full job logs.
+The planner and distiller get each experiment's new notes, assignment,
+outcome and available implementation diff. Full logs stay in the archive.
 """
 
 import subprocess
@@ -30,26 +30,25 @@ DIFF_EXCLUDES = (
 )
 
 
-def build_history(
-    archive: Archive, races: list[RaceSummary], *, include_diffs: bool = False,
-) -> bytes:
+def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
     """Pack <job-id>/KNOWLEDGE.md and optional changes.diff for /app/history/.
 
     Compare each submission with its own starting point, even across restarts.
     Spend the diff budget on recent races first. Every job still gets a summary.
     """
-    remaining = MAX_HISTORY_DIFF_BYTES if include_diffs else 0
+    remaining = MAX_HISTORY_DIFF_BYTES
     with files.temp_dir(prefix="adrevo-history-") as root:
         history = root / "history"
         history.mkdir()
-        excludes: list[str] = []
-        if include_diffs:
-            # Ignore files omitted by collection rather than reporting deletions.
-            files.copy(
-                source=archive.initial_snapshot, source_dir=Path("."),
-                destination=root, include=("task.toml",),
-            )
-            excludes = harbor.app_excludes(root / "task.toml")
+        if not races:
+            return files.pack(history)
+
+        # Ignore files omitted by collection rather than reporting deletions.
+        files.copy(
+            source=archive.initial_snapshot, source_dir=Path("."),
+            destination=root, include=("task.toml",),
+        )
+        excludes = harbor.app_excludes(root / "task.toml")
 
         for race in reversed(races):
             for job_id in race["optimizer_ids"]:

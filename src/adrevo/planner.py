@@ -103,7 +103,7 @@ def build_planner(
     job_names: list[str], parent_score: float | None,
     accepted: dict[int, str], attempt: int,
 ) -> None:
-    """Build the planner job from the incumbent and the previous race's notes.
+    """Build the planner job from the incumbent and the previous race's evidence.
 
     The first copy restores the task at root/. The second places each job
     folder from the history tarball directly under environment/app/history/.
@@ -111,7 +111,8 @@ def build_planner(
         Before Harbor, under root/environment/app/
             OBJECTIVE.md, PLANNER.md           fixed instructions
             KNOWLEDGE.md                       prior findings, if present
-            history/<job-id>/KNOWLEDGE.md      prior results, if any
+            history/<job-id>/KNOWLEDGE.md      new notes, assignment and outcome
+            history/<job-id>/changes.diff      final code changes, when available
             output/                            accepted files, empty on first attempt
 
         After Harbor, under root/jobs/<job>/<trial>/artifacts/app/
@@ -139,11 +140,19 @@ def build_planner(
     instruction = f"""You are the planner. Follow /app/PLANNER.md.
 
 Read /app/OBJECTIVE.md for the goal and constraints.
-Inspect any existing implementation, /app/KNOWLEDGE.md if present, and past
-experiments in /app/history/. Each experiment's KNOWLEDGE.md ends with
-the independent evaluation or an explanation of why no score is available.
-Treat these inputs as read-only evidence.
+Inspect any existing implementation and /app/KNOWLEDGE.md if present.
+Treat these files and /app/history/ as read-only evidence.
 Do not implement changes or run the evaluator. {target}
+
+For each experiment in /app/history/, read KNOWLEDGE.md and any changes.diff.
+Compare the assigned strategy and notes with the actual edits in the diff.
+Use the independent outcome to identify promising changes, remaining bottlenecks
+and approaches to avoid repeating. If you revisit an approach, explain what
+will change and why it could work this time.
+
+Diffs show only the final edits and may be truncated. Missing or unchanged
+diffs can hide reverted experiments. An interruption without a verified score
+leaves the hypothesis open.
 
 Plan {len(job_names)} distinct strategies, one for each optimizer slot:
 {assignments}

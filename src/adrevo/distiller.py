@@ -31,7 +31,7 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
     job_yaml = job_yaml_path.read_bytes()
     # Every retry starts with the same evidence and original KNOWLEDGE.md.
     races = archive.race_history[-1:] if scope == "race" else archive.race_history
-    history_tar = build_history(archive, races, include_diffs=True)
+    history_tar = build_history(archive, races)
     previous_id = None
     feedback = None
     for attempt in range(1, config.distiller_attempts + 1):
