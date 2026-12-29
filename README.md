@@ -14,11 +14,11 @@ Fit 26 circles inside a unit square. The validator rejects overlaps and circles 
 
 Run one round (a *race*) with [one planner, two optimizers and one distiller](examples/circle_packing/config_simple.py).
 
-Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with a Cerebras API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
+Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with an OpenAI API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
 
 ```bash
 uv sync
-export CEREBRAS_API_KEY="your-key-here"
+export OPENAI_API_KEY="your-key-here"
 uv run adrevo run examples/circle_packing --config config_simple.py --max-races 1
 ```
 

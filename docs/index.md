@@ -122,7 +122,7 @@ CLI paths in the Python config resolve from the project directory. Use `--config
 
 ### Run locally or on Ray
 
-Run these commands from the repository root. Install Python 3.13+, uv and Docker, start Docker and set `CEREBRAS_API_KEY` for the simple example.
+Run these commands from the repository root. Install Python 3.13+, uv and Docker, start Docker and set `OPENAI_API_KEY` for the simple example.
 
 ```bash
 uv sync
