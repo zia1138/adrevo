@@ -1,6 +1,6 @@
 """Build temporary evidence from archived optimizer jobs on the driver.
 
-The planner and distiller get each experiment's new notes, assignment,
+The planner and distiller get each experiment's optional observations, assignment,
 outcome and available implementation diff. Full logs stay in the archive.
 """
 
@@ -31,10 +31,18 @@ DIFF_EXCLUDES = (
 
 
 def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
-    """Pack <job-id>/KNOWLEDGE.md and optional changes.diff for /app/history/.
+    """Pack <job-id>/EXPERIMENTS.md and optional CHANGES.diff for /app/history/.
 
-    Compare each submission with its own starting point, even across restarts.
-    Spend the diff budget on recent races first. Every job still gets a summary.
+    For each archived optimizer job, build two independent views:
+
+    - read_observations() reads the optimizer's submitted OBSERVATIONS.md.
+      write_experiment() combines any observations with the assigned strategy
+      and evaluation outcome in EXPERIMENTS.md, even if no files were collected.
+    - write_changes() compares that job's starting and submitted code, excluding
+      OBSERVATIONS.md and KNOWLEDGE.md. Recent races get the diff budget first.
+
+    The planner and distiller receive this history alongside the current
+    application. Building history leaves accumulated KNOWLEDGE.md unchanged.
     """
     remaining = MAX_HISTORY_DIFF_BYTES
     with files.temp_dir(prefix="adrevo-history-") as root:
@@ -43,7 +51,9 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
         if not races:
             return files.pack(history)
 
-        # Ignore files omitted by collection rather than reporting deletions.
+        # Read the /app exclusions from the same task.toml that Harbor used.
+        # write_changes() filters both directories so a file like results.json
+        # skipped during collection won't appear as a deletion in CHANGES.diff.
         files.copy(
             source=archive.initial_snapshot, source_dir=Path("."),
             destination=root, include=("task.toml",),
@@ -55,88 +65,92 @@ def build_history(archive: Archive, races: list[RaceSummary]) -> bytes:
                 record = archive.job_history[job_id]
                 folder = history / job_id
                 folder.mkdir()
-                if record.get("trial_artifacts"):
-                    limit = min(remaining, MAX_JOB_DIFF_BYTES)
-                    remaining -= compare_submission(
-                        archive.job_path(job_id), record, folder, excludes, limit,
+                job = archive.job_path(job_id)
+
+                # Every job gets EXPERIMENTS.md, even when no files were collected.
+                observations = read_observations(job, record)
+                write_experiment(folder, record, race, observations)
+
+                # The size budget applies only to implementation diffs.
+                if (
+                    remaining > 0
+                    and record.get("trial_artifacts")
+                    and record.get("app_artifacts_valid")
+                ):
+                    remaining -= write_changes(
+                        job, record, folder, excludes, min(remaining, MAX_JOB_DIFF_BYTES),
                     )
-                # Even an interrupted job has an assignment and a known outcome.
-                append_experiment_context(folder, record, race)
         return files.pack(history)
 
 
-def compare_submission(
-    job: Path, record: JobMetadata, folder: Path, excludes: list[str], limit: int,
-) -> int:
-    """Stage both sides privately. Only new notes and the patch enter history."""
-    compare_code = limit > 0 and record.get("app_artifacts_valid", False)
-    include = None if compare_code else files.KNOWLEDGE_PATHS
-    with files.temp_dir(prefix="adrevo-compare-") as work:
-        files.copy(
-            source=job, source_dir=Path("environment/app"),
-            destination=work / "before", include=include,
-        )
+def read_observations(job: Path, record: JobMetadata) -> str:
+    """Read jobs/<job>/<trial>/artifacts/app/OBSERVATIONS.md from one optimizer.
+
+    Return an empty string if the file is missing, blank or was never collected.
+    """
+    if not record.get("trial_artifacts"):
+        return ""
+
+    with files.temp_dir(prefix="adrevo-observations-") as root:
         files.copy(
             source=job, source_dir=files.trial_artifacts(record) / "app",
-            destination=work / "after", include=include,
+            destination=root, include=("OBSERVATIONS.md",),
         )
-        write_new_notes(work / "before", work / "after", folder)
-        if compare_code:
-            return write_changes(work, folder, excludes, limit)
-        return 0
+        notes = root / "OBSERVATIONS.md"
+        if not notes.is_file():
+            return ""
+        return notes.read_text(encoding="utf-8", errors="replace").strip()
 
 
-def write_new_notes(before: Path, after: Path, folder: Path) -> None:
-    """Remove inherited text only when the whole original remains a prefix."""
-    original = before / "KNOWLEDGE.md"
-    submitted = after / "KNOWLEDGE.md"
-    if not submitted.is_file():
-        return
-    prior = original.read_text(errors="replace") if original.is_file() else ""
-    final = submitted.read_text(errors="replace")
-    if not final.strip():
-        return
-    if final.startswith(prior):
-        notes = final.removeprefix(prior).strip()
-        if not notes:
-            notes = "No new observations were recorded."
-    else:
-        notes = "The notes were rewritten and may include earlier findings.\n\n" + final
-    (folder / "KNOWLEDGE.md").write_text(notes, encoding="utf-8")
+def write_changes(
+    job: Path, record: JobMetadata, folder: Path, excludes: list[str], limit: int,
+) -> int:
+    """Compare the starting and submitted applications from the same archived job.
 
+    Compare environment/app/ with jobs/<job>/<trial>/artifacts/app/ after
+    filtering both temporary copies. Transient OBSERVATIONS.md belongs only
+    in the experiment summary. Return the bytes written to CHANGES.diff,
+    or zero if the comparison was unavailable.
+    """
+    with files.temp_dir(prefix="adrevo-diff-") as work:
+        files.copy(source=job, source_dir=Path("environment/app"), destination=work / "before")
+        files.copy(
+            source=job, source_dir=files.trial_artifacts(record) / "app",
+            destination=work / "after",
+        )
 
-def write_changes(work: Path, folder: Path, excludes: list[str], limit: int) -> int:
-    """Compare disposable before/ and after/ trees. Return the diff bytes used."""
-    patterns = list(DIFF_EXCLUDES)
-    patterns.extend(pattern for pattern in excludes if Path(pattern).parts)
-    for app in (work / "before", work / "after"):
-        for name in (*files.INSTRUCTION_PATHS, *files.KNOWLEDGE_PATHS, "history", "output"):
-            files.remove(app / name)
-        for directory, directories, names in app.walk():
-            for name in directories.copy() + names:
-                path = directory / name
-                relative = path.relative_to(app)
-                if any(relative.match(pattern) for pattern in patterns):
-                    if name in directories:
-                        directories.remove(name)
-                    files.remove(path)
+        patterns = list(DIFF_EXCLUDES)
+        patterns.extend(pattern for pattern in excludes if Path(pattern).parts)
+        for app in (work / "before", work / "after"):
+            # OBSERVATIONS.md is transient. Its contents belong in EXPERIMENTS.md
+            # and are excluded from both sides of CHANGES.diff via TRANSIENT_PATHS.
+            for name in (*files.INSTRUCTION_PATHS, *files.KNOWLEDGE_PATHS, *files.TRANSIENT_PATHS):
+                files.remove(app / name)
+            for directory, directories, names in app.walk():
+                for name in directories.copy() + names:
+                    path = directory / name
+                    relative = path.relative_to(app)
+                    if any(relative.match(pattern) for pattern in patterns):
+                        if name in directories:
+                            directories.remove(name)
+                        files.remove(path)
 
-    # Git exits 1 for differences. Spool large patches outside the history tar.
-    try:
-        with TemporaryFile() as output:
-            result = subprocess.run(
-                ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
-                 "--no-color", "--no-renames", "--", "before", "after"],
-                cwd=work, stdout=output, stderr=subprocess.DEVNULL, timeout=30,
-            )
-            if result.returncode not in (0, 1):
-                logger.warning("{} | git diff exited with {}", folder.name, result.returncode)
-                return 0
-            output.seek(0)
-            patch = output.read(limit + 1)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("{} | diff unavailable: {}", folder.name, exc)
-        return 0
+        # Git exits 1 for differences. Spool large patches outside the history tar.
+        try:
+            with TemporaryFile() as output:
+                result = subprocess.run(
+                    ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
+                     "--no-color", "--no-renames", "--", "before", "after"],
+                    cwd=work, stdout=output, stderr=subprocess.DEVNULL, timeout=30,
+                )
+                if result.returncode not in (0, 1):
+                    logger.warning("{} | git diff exited with {}", folder.name, result.returncode)
+                    return 0
+                output.seek(0)
+                patch = output.read(limit + 1)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            logger.warning("{} | diff unavailable: {}", folder.name, exc)
+            return 0
 
     if not patch:
         patch = b"No changes were detected in the files included in this comparison.\n"
@@ -145,7 +159,7 @@ def write_changes(work: Path, folder: Path, excludes: list[str], limit: int) -> 
         if limit < len(marker):
             return 0
         patch = patch[:limit - len(marker)] + marker
-    (folder / "changes.diff").write_bytes(patch)
+    (folder / "CHANGES.diff").write_bytes(patch)
     return len(patch)
 
 
@@ -186,11 +200,19 @@ def describe_outcome(record: JobMetadata, race: RaceSummary) -> str:
     return "No usable score was recorded. This run cannot establish whether the strategy worked."
 
 
-def append_experiment_context(folder: Path, record: JobMetadata, race: RaceSummary) -> None:
-    """Keep the proposed strategy separate from the evidence supplied by adrevo."""
+def write_experiment(
+    folder: Path, record: JobMetadata, race: RaceSummary, observations: str,
+) -> None:
+    """Write EXPERIMENTS.md with the assignment, optional notes and outcome.
+
+    Omit the observations section when the optimizer supplied no notes.
+    The outcome reports the verified result or explains why none is available.
+    """
     lines = []
     if strategy := record.get("strategy"):
         lines.extend(["## Assigned strategy", "", strategy, ""])
+    if observations:
+        lines.extend(["## Observations", "", observations, ""])
     lines.extend(["## Experiment outcome", "", describe_outcome(record, race)])
 
     if race["incumbent_score"] is None and record["score"] is None:
@@ -204,8 +226,4 @@ def append_experiment_context(folder: Path, record: JobMetadata, race: RaceSumma
     ):
         lines.append(f"The experiment took {elapsed:.1f} seconds including setup and cleanup.")
 
-    knowledge = folder / "KNOWLEDGE.md"
-    notes = knowledge.read_text(errors="replace") if knowledge.exists() else ""
-    if notes:
-        lines[:0] = [notes, "", "---", ""]
-    knowledge.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (folder / "EXPERIMENTS.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

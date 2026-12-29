@@ -6,8 +6,8 @@ exclude = [".venv", "__pycache__", ".git", "circle_packing.json", "results.json"
 
 [agent]
 user = "agent"
-timeout_sec = 300.0
+timeout_sec = 120.0
 
 [verifier]
 user = "root"
-timeout_sec = 300.0
+timeout_sec = 120.0

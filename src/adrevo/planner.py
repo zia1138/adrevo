@@ -111,8 +111,8 @@ def build_planner(
         Before Harbor, under root/environment/app/
             OBJECTIVE.md, PLANNER.md           fixed instructions
             KNOWLEDGE.md                       prior findings, if present
-            history/<job-id>/KNOWLEDGE.md      new notes, assignment and outcome
-            history/<job-id>/changes.diff      final code changes, when available
+            history/<job-id>/EXPERIMENTS.md      strategy, optional observations and outcome
+            history/<job-id>/CHANGES.diff      final code changes, when available
             output/                            accepted files, empty on first attempt
 
         After Harbor, under root/jobs/<job>/<trial>/artifacts/app/
@@ -137,32 +137,32 @@ def build_planner(
         if parent_score is not None else "There is no verified starting score yet."
     )
     assignments = "\n".join(f"- Worker {slot}: {name}" for slot, name in enumerate(job_names))
-    instruction = f"""You are the planner. Follow /app/PLANNER.md.
+    instruction = f"""You are the planner. Choose one distinct experiment per worker.
+Follow /app/PLANNER.md for how to choose and describe each strategy.
 
-Read /app/OBJECTIVE.md for the goal and constraints.
-Inspect any existing implementation and /app/KNOWLEDGE.md if present.
-Treat these files and /app/history/ as read-only evidence.
-Do not implement changes or run the evaluator. {target}
+Read /app/OBJECTIVE.md for the goal and constraints. Inspect any existing
+implementation and /app/KNOWLEDGE.md if present. {target}
 
-For each experiment in /app/history/, read KNOWLEDGE.md and any changes.diff.
-Compare the assigned strategy and notes with the actual edits in the diff.
-Use the independent outcome to identify promising changes, remaining bottlenecks
-and approaches to avoid repeating. If you revisit an approach, explain what
-will change and why it could work this time.
+Read EXPERIMENTS.md in each /app/history/ subdirectory. Compare the assigned
+strategy and any observations with the final edits in CHANGES.diff when available.
+If observations are missing, use the diff and outcome as evidence. The assigned
+strategy alone cannot establish what the optimizer tried.
+Use the independent outcome to identify promising directions and avoid repeating
+unsuccessful approaches. Diffs may be truncated and omit reverted work.
+An interruption without a verified score leaves the hypothesis open.
 
-Diffs show only the final edits and may be truncated. Missing or unchanged
-diffs can hide reverted experiments. An interruption without a verified score
-leaves the hypothesis open.
+## Workers
 
-Plan {len(job_names)} distinct strategies, one for each optimizer slot:
 {assignments}
 
-Every strategy must explore a different hypothesis or technique, even when
-workers use the same model. Rewording an idea, changing a random seed, or
-making minor parameter adjustments does not count as a distinct strategy.
+## Output
 
-Write a Markdown strategy to /app/output/<worker_id>.md for each worker
-without one, using IDs 0 through {len(job_names) - 1}. Each worker sees only its own strategy.
+Write one nonempty Markdown strategy to /app/output/<worker_id>.md for each
+worker without a strategy, using IDs 0 through {len(job_names) - 1}. Each worker
+sees only its own strategy. Make each one self-contained and give every worker
+a different hypothesis or technique, even when workers use the same model.
+
+Treat the application and history as read-only. Do not run the evaluator.
 """
     if attempt > 1:
         present = [f"{slot}.md" for slot in sorted(accepted)]
@@ -181,8 +181,8 @@ and every other new strategy.
     instruction += f"""
 Before finishing, check that /app/output/ contains all {len(job_names)} required
 numbered Markdown files and that each contains a nonblank strategy.
-Compare the core ideas across all files. If two workers would run essentially
-the same experiment, rewrite a new strategy to give them distinct approaches.
+Compare the core ideas across all files. Revise any new strategy that duplicates
+another experiment, even if the wording or random seed differs.
 """
     (root / "instruction.md").write_text(instruction)
 

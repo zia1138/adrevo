@@ -12,7 +12,7 @@ Each archived experiment is a **replayable task** with its own starting code, in
 
 Fit 26 circles inside a unit square. The validator rejects overlaps and circles that cross the boundary. The scorer adds up the radii. How high can an agent push that total?
 
-Run one round (a *race*) with [one planner and one optimizer](examples/circle_packing/config_simple.py).
+Run one round (a *race*) with [one planner, two optimizers and one distiller](examples/circle_packing/config_simple.py).
 
 Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with a Cerebras API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
 
@@ -35,7 +35,7 @@ One Harbor task serves all three roles. Copy [circle packing](examples/circle_pa
 | [DISTILLER.md](examples/circle_packing/environment/app/DISTILLER.md) | How to turn results from several experiments into useful advice. |
 | [KNOWLEDGE.md](examples/circle_packing/environment/app/KNOWLEDGE.md) | Notes that evolve as agents work. Start empty or omit this file. |
 
-The first three files stay fixed. Each optimizer tries its strategy on a private copy of the code and records findings in `KNOWLEDGE.md`. The optional distillation step combines lessons from successful and unsuccessful attempts.
+The first three files stay fixed. Each optimizer tries its strategy on a private copy and can record findings in `OBSERVATIONS.md`. By default, the distiller reviews the results after each race and appends new findings to `KNOWLEDGE.md`.
 
 1. In [`environment/Dockerfile`](examples/circle_packing/environment/Dockerfile), install tools and dependencies first, then copy `app/` to `/app/`. Docker can reuse expensive layers when only the code changes.
 2. Configure [`task.toml`](examples/circle_packing/task.toml) to collect `/app`. In [`tests/test.sh`](examples/circle_packing/tests/test.sh), write a score like `{"valid": 1, "reward": 2.51}` to `/logs/verifier/reward.json`. Higher rewards win when `valid` is 1.

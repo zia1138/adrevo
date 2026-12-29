@@ -115,9 +115,9 @@ OBJECTIVE.md takes precedence if the strategy conflicts with it.
 
 ## Guide the next experiment
 
-Append concise findings to /app/KNOWLEDGE.md as you work. Create it if
-missing and preserve existing notes. Focus on what would change the next
-agent's choice of experiment.
+Record useful findings in /app/OBSERVATIONS.md as you work. Create it when
+you have something to report. Append discoveries promptly in case your work
+is interrupted, especially intermediate results that the final code will omit.
 
 - What did you change? Include the settings or conditions that mattered.
 - What worked or failed? Compare local measurements with the starting
@@ -128,7 +128,7 @@ agent's choice of experiment.
   separately from observations.
 
 Leave the evaluator, scoring rules, OBJECTIVE.md, PLANNER.md, DISTILLER.md,
-history/ and output/ unchanged.
+KNOWLEDGE.md, history/ and output/ unchanged.
 """)
 
 

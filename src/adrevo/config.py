@@ -18,8 +18,8 @@ class Transition:
     """Choose the next worker group and independently update knowledge or code."""
 
     tier: str  # Next tier by name. Use the current name to stay in this tier.
-    # Consolidate optimizer findings from the latest race or all completed
-    # races, including earlier tiers and runs before a restart. "none" skips it.
+    # "race" appends new findings from the latest race. "history" rewrites the
+    # notes using all races across tiers and restarts. "none" skips distillation.
     distill: Literal["none", "race", "history"] = "race"
     # Restore the starter files and clear the score, keeping the latest KNOWLEDGE.md.
     restart: bool = False

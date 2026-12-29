@@ -3,7 +3,7 @@
 The driver selects the race history. A Ray worker builds the Harbor task
 from the current snapshot, even before a restart. The agent writes
 /app/output/KNOWLEDGE.md. The driver validates the archived file before
-replacing the incumbent's knowledge.
+appending race findings or replacing the notes with a full history synthesis.
 """
 
 from pathlib import Path
@@ -18,14 +18,19 @@ from adrevo.history import build_history
 from adrevo.records import JobMetadata
 
 
+DistillationScope = Literal["race", "history"]
+# The output verifier requires a nonempty file even when nothing new was learned.
+NO_NEW_FINDINGS = "NO_NEW_FINDINGS"
+
+
 class InvalidDistillation(ValueError):
     """A validation failure whose message guides the next distiller attempt."""
 
 
 # Driver orchestration
 
-def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
-    """Consolidate the latest race or all completed races before any restart."""
+def distill(archive: Archive, scope: DistillationScope) -> None:
+    """Append latest findings or consolidate all knowledge before any restart."""
     config = archive.config
     job_yaml_path = config.distiller_job_yaml_path
     job_yaml = job_yaml_path.read_bytes()
@@ -48,7 +53,7 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
         stop_signal = parallel.StopSignal.remote()
         job = run_distiller.remote(
             archive.incumbent_snapshot, history_tar, job_yaml=job_yaml, metadata=metadata,
-            stop_signal=stop_signal, feedback=feedback,
+            scope=scope, stop_signal=stop_signal, feedback=feedback,
         )
         results = parallel.collect_jobs([job], stop_signal)
         [record] = archive.save_jobs(results)
@@ -57,16 +62,22 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
             raise RuntimeError(f"{record['id']}: {record.get('error')}")
         previous_id = record["id"]
 
-        # Archive even unusable attempts. Only a valid replacement changes the incumbent.
+        # Archive even unusable attempts. Apply the output only after validation.
         try:
-            knowledge = read_distiller(archive.job_path(previous_id), record)
+            knowledge = read_distiller(archive.job_path(previous_id), record, scope)
         except InvalidDistillation as exc:
             feedback = str(exc)
             logger.warning("{} | {}", previous_id, feedback)
             continue
-        archive.replace_knowledge(knowledge)
+        if knowledge is None:
+            logger.info("{} | no new findings | kept KNOWLEDGE.md unchanged", previous_id)
+        elif scope == "race":
+            archive.append_knowledge(knowledge)
+            logger.info("{} | appended race findings to KNOWLEDGE.md", previous_id)
+        else:
+            archive.replace_knowledge(knowledge)
+            logger.info("{} | replaced KNOWLEDGE.md from full history", previous_id)
         archive.race_history[-1]["distillation_id"] = previous_id
-        logger.info("{} | installed updated KNOWLEDGE.md", previous_id)
         return
 
     raise RuntimeError(
@@ -80,12 +91,13 @@ def distill(archive: Archive, scope: Literal["race", "history"]) -> None:
 @ray.remote(num_cpus=1, max_retries=0, num_returns=2)
 def run_distiller(
     snapshot: bytes, history_tar: bytes,
-    *, job_yaml: bytes, metadata: JobMetadata, stop_signal, feedback: str | None,
+    *, job_yaml: bytes, metadata: JobMetadata, scope: DistillationScope,
+    stop_signal, feedback: str | None,
 ) -> tuple[bytes, JobMetadata]:
     """Archive the full application. Only output/KNOWLEDGE.md can update the incumbent."""
     with files.temp_dir(prefix="adrevo-distill-") as root:
         # 1. Restore the snapshot and stage evidence for this attempt.
-        build_distiller(root, snapshot, history_tar, job_yaml, feedback)
+        build_distiller(root, snapshot, history_tar, job_yaml, scope, feedback)
 
         # 2. Harbor writes root/jobs/ and records the trial paths and rewards.
         harbor.execute(root, metadata, stop_signal)
@@ -97,7 +109,8 @@ def run_distiller(
 # Harbor task and prompt
 
 def build_distiller(
-    root: Path, snapshot: bytes, history_tar: bytes, job_yaml: bytes, feedback: str | None,
+    root: Path, snapshot: bytes, history_tar: bytes, job_yaml: bytes,
+    scope: DistillationScope, feedback: str | None,
 ) -> None:
     """Stage the selected evidence alongside the current code before any restart.
 
@@ -107,10 +120,10 @@ def build_distiller(
         /app/OBJECTIVE.md                   fixed optimization requirements
         /app/DISTILLER.md                   how to consolidate evidence
         /app/KNOWLEDGE.md                   current findings, if present
-        /app/history/<job-id>/KNOWLEDGE.md  new notes, assignment and outcome
-        /app/history/<job-id>/changes.diff  optional final implementation changes
+        /app/history/<job-id>/EXPERIMENTS.md  strategy, optional observations and outcome
+        /app/history/<job-id>/CHANGES.diff  optional final implementation changes
 
-    The driver reads the replacement from the archived job at
+    The driver reads the additions or replacement from the archived job at
     jobs/<job>/<trial>/artifacts/app/output/KNOWLEDGE.md.
     """
     files.copy(source=snapshot, source_dir=Path("."), destination=root)
@@ -120,42 +133,54 @@ def build_distiller(
     harbor.install_output_verifier(root)
     (root / "job.yaml").write_bytes(job_yaml)
 
-    instruction = """You are the distiller. Follow /app/DISTILLER.md.
+    instruction = """Write research notes for the next person or agent working on this problem.
+Help them decide what to try, what to avoid and why.
 
-Read /app/OBJECTIVE.md for the fixed requirements. Inspect any existing code
-and read /app/KNOWLEDGE.md if present. Do not implement changes or run the
-evaluator. Treat the application and history as read-only evidence.
+Read /app/OBJECTIVE.md for the goal and constraints. Follow /app/DISTILLER.md
+to decide which findings matter. Review the current code and existing notes
+in /app/KNOWLEDGE.md if available. Leave these inputs and /app/history/
+unchanged. Do not run the evaluator.
 
-For each experiment in /app/history/, read KNOWLEDGE.md and any changes.diff.
-Separate the assigned strategy from what the agent reports trying and what
-survived in its final code. The diff compares that experiment's starting files
-with its submission. It may be truncated. A missing diff means no comparison
-is available. An empty change set cannot tell you what was tried and reverted.
+Each folder under /app/history/ describes one attempt to improve the solution.
+Use the folder name as the experiment ID.
 
-Read each "Experiment outcome" for independent results. An experiment may
-start without code or a verified score. If the starting score is unknown,
-report any verified score as an absolute result. Never assume a starting
-score of zero or claim a gain or regression without a measured comparison.
+- Read EXPERIMENTS.md for the proposed approach, any observations recorded
+  during the attempt, and the outcome of an independent evaluation.
+- When available, CHANGES.diff shows how the submitted files differ from
+  that attempt's starting files. It may be shortened and omits reverted edits.
 
-Keep local measurements separate from verified results. A timeout or early
-stop without a score is inconclusive. If no solution passed the checks,
-summarize what blocked verification and suggest the simplest next step
-toward a valid implementation.
+Compare the proposal with the actual edits. A proposal alone does not show
+what was tried. If observations are missing, use the edits and outcome.
+Separate local measurements and hypotheses from independently verified results.
+Without a verified starting score, report the score without claiming an
+improvement or regression. An interrupted attempt without a score is inconclusive.
+"""
+    if scope == "race":
+        instruction += f"""
+## Add new findings
 
-Write a complete, nonempty /app/output/KNOWLEDGE.md. Preserve useful prior
-findings and remove repetition and obsolete advice. Explain what helped or
-blocked progress, under which conditions, and why. Identify constraints and
-costly dead ends. Recommend concrete next experiments, including what would
-justify retrying a failed approach. Label hypotheses and cite the evidence.
-Keep the objective and evaluation instructions in OBJECTIVE.md unchanged.
+The folders contain only the latest attempts. Your output will be appended
+to /app/KNOWLEDGE.md, creating it if needed. Write only new findings to
+/app/output/KNOWLEDGE.md. Skip the title and anything already in the notes.
+If nothing new was learned, write exactly {NO_NEW_FINDINGS} as the entire file.
+"""
+    else:
+        instruction += """
+## Rewrite the complete notes
+
+The folders cover all previous attempts, which may have started from different
+implementations. Write a complete document to /app/output/KNOWLEDGE.md.
+It will replace /app/KNOWLEDGE.md. Preserve useful prior findings, merge
+duplicates and correct outdated advice. Make the notes useful even to someone
+starting a new implementation from scratch.
 """
     if feedback:
         instruction += f"""
 ## Correction required
 
 The previous attempt failed validation. {feedback}
-This attempt starts with an empty /app/output/ directory. Write the full
-replacement to /app/output/KNOWLEDGE.md, leaving /app/KNOWLEDGE.md unchanged.
+This attempt starts with an empty /app/output/ directory. Follow the output
+instructions above and leave /app/KNOWLEDGE.md unchanged.
 """
     instruction += """
 Before finishing, verify that /app/output/KNOWLEDGE.md exists and contains
@@ -166,11 +191,11 @@ nonblank UTF-8 Markdown.
 
 # Output interpretation
 
-def read_distiller(job: Path, metadata: JobMetadata) -> str:
+def read_distiller(job: Path, metadata: JobMetadata, scope: DistillationScope) -> str | None:
     """Read validated UTF-8 notes or explain why the next attempt is needed.
 
-    The archived artifacts/app/KNOWLEDGE.md contains the prior notes. Only
-    artifacts/app/output/KNOWLEDGE.md can replace them in the next snapshot.
+    Return None only for an explicit report of no new race findings.
+    History distillation always requires a complete replacement document.
     """
     if (metadata.get("rewards") or {}).get("reward") != 1:
         raise InvalidDistillation("The verifier did not report the required reward of 1.")
@@ -193,4 +218,8 @@ def read_distiller(job: Path, metadata: JobMetadata) -> str:
             raise InvalidDistillation("KNOWLEDGE.md was not valid UTF-8.") from exc
         if not text.strip():
             raise InvalidDistillation("KNOWLEDGE.md was blank.")
+        if text.strip() == NO_NEW_FINDINGS:
+            if scope == "history":
+                raise InvalidDistillation("Write the complete notes, including useful prior findings.")
+            return None
         return text

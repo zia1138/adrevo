@@ -1,4 +1,4 @@
-"""One plan and one optimization per race using the same Pi model."""
+"""One Pi model plans, runs two optimizations and distills each race."""
 
 from datetime import datetime
 from pathlib import Path
@@ -21,10 +21,10 @@ def get_adrevo_config() -> AdrevoConfig:
                 assignments=(Assignment(job, 2),),
                 race_seconds=300,
                 grace_seconds=5,
-                on_progress=Transition("simple", distill='none'),
-                on_stagnation=(Transition("simple", distill='race'),),
+                # Both transitions use the default race distillation.
+                on_progress=Transition("simple"),
+                on_stagnation=(Transition("simple"),),
             ),
         ),
-        # Stay in this tier and skip paid distillation on both progress and stalls.
         max_races=50,
     )

@@ -2,6 +2,9 @@
 
 Code for running https://github.com/NBISweden/strobealign-evaluation on modal.
 
+Model is installed in the uv environment. Make sure you've run `modal setup` to make
+sure modal is setup.
+
 ```bash
 uv sync
 source .venv/bin/activate

@@ -15,7 +15,7 @@ Planning starts immediately, even if there is no implementation yet. The first v
 3. Harbor runs the task verifier and collects each application. adrevo ranks the valid submissions and adopts a winner that beats the incumbent.
 4. The search policy selects the next group of workers. It can also distill knowledge or restore the original code while keeping what the agents learned.
 
-The simple example runs two optimizers and distills their findings on stagnation. The [full configuration](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/config.py) adds transitions between models.
+The simple example runs two optimizers and distills their findings after every race. The [full configuration](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/config.py) adds transitions between models.
 
 ## Set up a Harbor task
 
@@ -53,15 +53,15 @@ Put the task instructions and any starting implementation in `environment/app/`.
 | [DISTILLER.md](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/app/DISTILLER.md) | How to consolidate evidence | Required, fixed |
 | [KNOWLEDGE.md](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/app/KNOWLEDGE.md) | Findings, hypotheses and unsuccessful approaches | Optional at startup, evolves |
 
-adrevo restores the three instruction files when promoting a winner. An optimizer can create `KNOWLEDGE.md` if it is missing or empty. For existing projects, move the benchmark requirements from `AGENTS.md` into `OBJECTIVE.md` and any research notes into `KNOWLEDGE.md`.
+adrevo restores the three instruction files when promoting a winner. Only the distiller updates accumulated knowledge. It can create `KNOWLEDGE.md` if absent. For existing projects, move the benchmark requirements from `AGENTS.md` into `OBJECTIVE.md` and any research notes into `KNOWLEDGE.md`.
 
 Agent-specific instructions such as `AGENTS.md` and external skills are optional. adrevo treats them like ordinary application files when they live under `/app`. To keep external skills fixed across promotions, install them outside `/app` in a location your agent supports.
 
 A project may include `instruction.md` for standalone Harbor runs. adrevo excludes it from snapshots and generates a request for each job.
 
-The names `/app/history/` and `/app/output/` are reserved. adrevo removes them from reusable snapshots while keeping raw job archives intact. Ensure the Dockerfile copies the whole application, the agent can write to `output/`, and Harbor collects its contents.
+The names `/app/OBSERVATIONS.md`, `/app/history/` and `/app/output/` are reserved. adrevo removes them from reusable snapshots while keeping raw job archives intact. Ensure the Dockerfile copies the whole application, the agent can write to `output/`, and Harbor collects its contents.
 
-For circle packing, the objective defines a legal arrangement of circles and the score. The planner can assign one worker to try new starting positions and another to refine the radii. Optimizers record the measurements in `KNOWLEDGE.md`. The distiller can then explain which initial arrangements were worth refining.
+For circle packing, the objective defines a legal arrangement of circles and the score. The planner can assign one worker to try new starting positions and another to refine the radii. Optimizers can record measurements in `OBSERVATIONS.md`. The distiller can then explain which initial arrangements were worth refining.
 
 ### Keep rebuilds fast
 
@@ -153,7 +153,7 @@ Set `start_tier` to a unique tier name. Each tier defines its own workers, race 
 Tier(
     name="explore",
     assignments=(Assignment(cheap, 3),),
-    on_progress=Transition("explore", distill="none"),
+    on_progress=Transition("explore"),
     on_stagnation=(
         Transition("explore", distill="race"),
         Transition("develop", distill="race"),
@@ -164,8 +164,8 @@ Tier(
 Here the first miss distills the latest race and stays in `explore`. A second consecutive miss distills that race and moves to `develop`. Ties, lower scores and races without a valid submission all count as misses.
 
 - **Progress** means a strictly better incumbent or the first valid result after a start or restart. The driver promotes the winning implementation, resets the stagnation count and takes `on_progress`. A tier can return to cheaper workers when progress resumes.
-- **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress or a tier change resets the count. To wait one race before intervening, put a transition to the same tier with no other actions first.
-- **Distillation** follows selection. Set `distill="race"` for the latest race or `distill="history"` for all completed races across tiers and restarts. The default is `"race"`. Use `"none"` to skip distillation. It can run on either progress or stagnation.
+- **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress or a tier change resets the count. To wait one race before intervening, use a transition to the same tier with `distill="none"` first.
+- **Distillation** follows selection. Use `distill="race"` to append findings from the latest race or `distill="history"` to rewrite the notes using all completed races across tiers and restarts. The default is `"race"`. Use `"none"` to skip distillation. It can run on either progress or stagnation.
 - **Restart** restores the starter files and clears the incumbent score. It carries the current knowledge into the starter application. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
 
 The driver records the failure count and selected transition in `search.json`. The final race still executes any configured transition, including a paid distillation. `max_races` caps optimization races only.
@@ -177,7 +177,7 @@ Each job starts from the same kind of snapshot. The project supplies one Dockerf
 | Role | Fixed instructions | What adrevo uses from the collected application |
 | --- | --- | --- |
 | [Planner](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/planner.py) | [PLANNER.md](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/app/PLANNER.md) | One nonblank `output/<worker_id>.md` per optimizer, starting at `0.md` |
-| [Optimizer](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/optimizer.py) | [OBJECTIVE.md](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/app/OBJECTIVE.md) | Winning implementation and updated research notes |
+| [Optimizer](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/optimizer.py) | [OBJECTIVE.md](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/app/OBJECTIVE.md) | Winning implementation and optional per-job observations |
 | [Distiller](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/distiller.py) | [DISTILLER.md](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/app/DISTILLER.md) | A nonblank `output/KNOWLEDGE.md` |
 
 The planner prepares one portfolio per race. Its prompt includes the starting score if known and each optimizer's slot and job filename. If the planner needs to know what a model does well, describe that in `PLANNER.md`. It sees the previous race's annotated findings under `/app/history/`, empty on the first race. Each optimizer sees only its assigned strategy. The distiller receives the history selected by the tier transition.
@@ -192,7 +192,7 @@ These [configuration fields](https://github.com/zia1138/adrevo/blob/adrevo-harbo
 | --- | --- | --- | --- |
 | `planner_attempts` | 3 | One or more workers lack a usable strategy | Stop before launching optimizers |
 | `optimizer_attempts` | 2 | A recorded execution error, missing or malformed trial result, or an unverified trial with retryable Harbor errors | Leave this slot unscored and keep the other results |
-| `distiller_attempts` | 3 | The replacement notes are missing, blank or invalid | Stop with the previous knowledge intact |
+| `distiller_attempts` | 3 | The distiller output is missing, blank or invalid | Stop with the previous knowledge intact |
 
 **Planning and distillation.** Missing rewards, unexpected rewards or missing artifacts also trigger retries. The driver archives every attempt and updates the next `instruction.md` with feedback. It preserves the first nonblank UTF-8 strategy for each slot and asks the planner to fill the gaps. A distiller retry starts with empty `output/`, the original incumbent and the same evidence. A recorded worker execution error stops these roles immediately.
 
@@ -202,9 +202,9 @@ All three roles record the one-based `attempt` in `adrevo_metadata.json`. For pl
 
 ## Automatic distillation
 
-Optimization agents maintain `/app/KNOWLEDGE.md` while experimenting. They record discoveries, constraints, negative results and ideas for further work. If a winning worker omits or empties the file, promotion retains any previous knowledge in the new snapshot. This fallback leaves the score and archived submission unchanged.
+Optimizers read `/app/KNOWLEDGE.md` and can append findings to `/app/OBSERVATIONS.md` during an experiment. Each optimizer starts without an observations file. Promotion preserves the incumbent’s knowledge, even if the optimizer edited it. Observations stay in the job archive and never enter the promoted application.
 
-The [distiller](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/distiller.py) receives the current implementation and a temporary copy of each selected optimizer's knowledge.
+The planner sees the previous race. The [distiller](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/distiller.py) sees the races selected by the transition. Both receive the current application and one history folder per selected optimizer.
 
 ```text
 /app/
@@ -216,20 +216,25 @@ The [distiller](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/
 ├── output/
 └── history/
     ├── 000042-optimizer/
-    │   ├── KNOWLEDGE.md
-    │   └── changes.diff
-    └── 000043-optimizer/KNOWLEDGE.md
+    │   ├── EXPERIMENTS.md
+    │   └── CHANGES.diff
+    └── 000043-optimizer/EXPERIMENTS.md
 ```
 
-The planner and distiller see only newly appended notes for each experiment. If the worker rewrote the notes, they see the full rewrite labeled as such. The driver adds the assigned strategy and independent outcome even when no notes were collected. An interruption without a verified score leaves the strategy unproven.
+`EXPERIMENTS.md` contains the assigned strategy, any observations and the independent outcome. The driver omits the observations section when no notes were collected. An interruption without a verified score leaves the strategy unproven.
 
-Both the planner and distiller receive available `changes.diff` files. The planner compares edits with reported findings and verified outcomes to avoid repeating experiments and identify promising follow-ups. The driver uses `git diff --no-index` to compare the archived `environment/app/` with that job’s collected `artifacts/app/`, skipping fixed instructions, knowledge, temporary folders and artifact exclusions. The diff also skips lockfiles, virtual environments, dependency directories such as `node_modules` and common caches at any depth. These filters apply only to the comparison. Patches are limited to 32 KiB per job and 256 KiB total, newest races first. Missing patches mean no comparison was available. An unchanged submission can still reflect experiments the worker reverted.
+Both the planner and distiller receive available `CHANGES.diff` files. The planner compares edits with reported findings and verified outcomes to avoid repeating experiments and identify promising follow-ups. The driver uses `git diff --no-index` to compare the archived `environment/app/` with that job’s collected `artifacts/app/`, skipping fixed instructions, knowledge, temporary folders and artifact exclusions. The diff also skips lockfiles, virtual environments, dependency directories such as `node_modules` and common caches at any depth. These filters apply only to the comparison. Patches are limited to 32 KiB per job and 256 KiB total, newest races first. Missing patches mean no comparison was available. An unchanged submission can still reflect experiments the worker reverted.
 
-The distiller reconciles findings, removes obsolete advice and writes concise findings for continuing or restarting. Harbor collects the full `/app` including `output/`. Only designated knowledge files (currently a required nonblank `output/KNOWLEDGE.md`) replace their counterparts in the incumbent. Its implementation and score stay in place. The archived jobs and `best.tar.gz` remain unchanged.
+Both modes write `/app/output/KNOWLEDGE.md`. The driver validates the file before applying it to the active snapshot.
+
+- **Race** appends new findings to the existing notes, creating the file if needed. If the distiller writes exactly `NO_NEW_FINDINGS`, the driver leaves the notes unchanged.
+- **History** replaces the entire document so the distiller can merge duplicates and correct obsolete advice. A blank file or `NO_NEW_FINDINGS` triggers a retry.
+
+Neither mode changes the implementation, its score, earlier job archives or `best.tar.gz`.
 
 ## Snapshots and archived jobs
 
-Each archived `.tar.gz` includes the task inputs, job YAML, metadata and Harbor output for one trial. A one-worker run with one race looks like this.
+Each archived `.tar.gz` includes the task inputs, job YAML, metadata and Harbor output for one trial. A one-worker run with one race and default distillation looks like this.
 
 ```text
 circle_packing/
@@ -239,11 +244,12 @@ circle_packing/
   jobs/
     000001-planner.tar.gz
     000002-optimizer.tar.gz
+    000003-distiller.tar.gz
 ```
 
 **Snapshots** supply inputs for future workers. Both `initial.tar.gz` and `best.tar.gz` contain only `task.toml`, `environment/`, `tests/` and optional `solution/`. The first freezes the starter. The second appears after the first valid optimizer score and puts the best application in `environment/app/`.
 
-**Archived jobs** preserve individual Harbor runs. To replay a run, extract its tarball under `jobs/`. For an optimization, the worker takes a snapshot, adds its own `instruction.md` and `job.yaml`, runs Harbor and archives the whole directory with `adrevo_metadata.json`. Promotion copies only the collected `/app` back into the next snapshot.
+**Archived jobs** preserve individual Harbor runs. To replay a run, extract its tarball under `jobs/`. For an optimization, the worker takes a snapshot, adds its own `instruction.md` and `job.yaml`, runs Harbor and archives the whole directory with `adrevo_metadata.json`. Promotion takes the winning implementation from the collected `/app` and retains the current instructions and knowledge.
 
 `search.json` reports the best job ID and score (`best` and `best_score`), race outcomes and the `distillation_id` of each race that triggered distillation. All three roles use the same numbering and archive format.
 
@@ -259,14 +265,14 @@ Paths in `adrevo_metadata.json` are relative to the archived job. The outer `job
 | `harbor_trial_dir` | `jobs/<job>/<trial>/` | Agent logs, verifier output and trial result |
 | `trial_artifacts` | `jobs/<job>/<trial>/artifacts/` | Files collected after execution, including `app/` |
 
-Output paths can be null when a job ends early. [files.copy()](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/files.py) copies from a directory, an archive path or in-memory tar bytes. For example, you can copy just the optimizer's submitted knowledge for inspection.
+Output paths can be null when a job ends early. [files.copy()](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/files.py) copies from a directory, an archive path or in-memory tar bytes. For example, you can copy just the optimizer's observations for inspection.
 
 ```python
 files.copy(
     source=archive.job_path(job_id),
     source_dir=files.trial_artifacts(record) / "app",
     destination=history / job_id,
-    include=files.KNOWLEDGE_PATHS,
+    include=("OBSERVATIONS.md",),
 )
 ```
 
@@ -316,7 +322,7 @@ Verified results that arrive during shutdown still compete. After collection, `s
 
 The [parallel module](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/parallel.py) coordinates cancellation and retrieves Ray results in submission order. The archive writes each tarball unchanged and registers its metadata in memory in `job_history`. Race tarballs remain in Ray until monitoring ends, so budget object storage for a full race. A driver crash during monitoring can lose results that have yet to reach disk.
 
-The [Archive](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The archive builds snapshots in `save_initial()`, `promote()`, `reset_implementation()` and `replace_knowledge()`. Planners and optimizers receive the same snapshot, including any current `KNOWLEDGE.md`. The planner and distiller also receive a [history tarball](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/history.py). It contains optimizer notes, assignments, outcomes and available implementation diffs. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
+The [Archive](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/archive.py) lives on the driver. It holds the initial and active task snapshots in memory and publishes the global best directly to `best.tar.gz`. History contains metadata keyed by job ID. The archive builds snapshots in `save_initial()`, `promote()`, `reset_implementation()`, `append_knowledge()` and `replace_knowledge()`. Planners and optimizers receive the same snapshot, including any current `KNOWLEDGE.md`. The planner and distiller also receive a [history tarball](https://github.com/zia1138/adrevo/blob/adrevo-harbor/src/adrevo/history.py). It contains optional observations, assignments, outcomes and available implementation diffs. The complete implementations, logs, trajectories and raw metadata remain available in the job archives.
 
 ### Python entry point
 

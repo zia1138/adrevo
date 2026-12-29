@@ -111,5 +111,5 @@ class RaceSummary(TypedDict):
     # Destination tier, distillation scope and whether to restore starter code.
     transition: NotRequired[dict[str, str | bool]]
 
-    # distill() adds its job ID only after installing validated KNOWLEDGE.md.
+    # distill() records a validated result, including an explicit no-change result.
     distillation_id: NotRequired[str]

@@ -26,8 +26,8 @@ from adrevo.records import JobKind, JobMetadata, RaceSummary
 
 def _clear_job_files(app: Path) -> None:
     """Keep transient evidence and deliverables out of every reusable snapshot."""
-    files.remove(app / "history")
-    files.remove(app / "output")
+    for name in files.TRANSIENT_PATHS:
+        files.remove(app / name)
 
 
 def write_bytes(path: Path, data: bytes) -> None:
@@ -47,8 +47,9 @@ class Archive:
 
         Operation               Code        Knowledge          Score
         Initialization          Starter     Starter            Unscored
-        promote                 Winner      Winner or prior    Winner
-        replace_knowledge       Unchanged   Distilled          Unchanged
+        promote                 Winner      Unchanged          Winner
+        append_knowledge        Unchanged   Prior + findings   Unchanged
+        replace_knowledge       Unchanged   Consolidated       Unchanged
         reset_implementation    Starter     Latest             Unscored
 
     Only promote can update the global best. Saving a job records evidence
@@ -112,7 +113,7 @@ class Archive:
 
             task.toml
             environment/Dockerfile
-            environment/app/       starter files, excluding history/ and output/
+            environment/app/       starter files without transient job files
             tests/                 original benchmark verifier
             solution/              when present
 
@@ -153,9 +154,11 @@ class Archive:
         with files.temp_dir(prefix="adrevo-promote-") as root:
             files.copy(source=self.incumbent_snapshot, source_dir=Path("."), destination=root)
             app = root / "environment/app"
-            instructions = {name: (app / name).read_bytes() for name in files.INSTRUCTION_PATHS}
-            knowledge = app / "KNOWLEDGE.md"
-            previous_knowledge = knowledge.read_bytes() if knowledge.is_file() else None
+            # Promotion selects code. Only distillation can change accumulated knowledge.
+            preserved = (*files.INSTRUCTION_PATHS, *files.KNOWLEDGE_PATHS)
+            prior = {
+                name: (app / name).read_bytes() for name in preserved if (app / name).is_file()
+            }
 
             # Replace the whole app so files deleted by the optimizer stay deleted.
             files.remove(app)
@@ -168,17 +171,11 @@ class Archive:
             if not any(app.iterdir()):
                 raise ValueError(f"Missing /app artifacts in {metadata['id']}")
 
-            # Keep project instructions fixed even if the optimizer changed them.
-            for name, contents in instructions.items():
+            # Restore the exact inputs, including the absence of optional knowledge.
+            for name in preserved:
                 files.remove(app / name)
-                (app / name).write_bytes(contents)
-
-            # A fresh task may have no knowledge yet. A missing or blank submission
-            # should never discard findings accumulated in earlier races.
-            if not knowledge.is_file() or not knowledge.read_text(errors="ignore").strip():
-                files.remove(knowledge)
-                if previous_knowledge is not None:
-                    knowledge.write_bytes(previous_knowledge)
+                if name in prior:
+                    (app / name).write_bytes(prior[name])
             self.incumbent_snapshot = files.pack(root)
 
         self.incumbent_id = job_id
@@ -208,13 +205,29 @@ class Archive:
             self.incumbent_snapshot = files.pack(root)
         self.incumbent_id = None
 
+    def append_knowledge(self, findings: str) -> None:
+        """Keep all prior notes and append the latest race's findings once."""
+        self._write_knowledge(findings, append=True)
+
     def replace_knowledge(self, knowledge: str) -> None:
-        """Install validated distiller output while retaining the scored code."""
+        """Install a complete document distilled from all completed races."""
+        self._write_knowledge(knowledge, append=False)
+
+    def _write_knowledge(self, text: str, *, append: bool) -> None:
+        """Update only the next race's notes, leaving scores and archived jobs intact."""
         with files.temp_dir(prefix="adrevo-knowledge-") as root:
             files.copy(source=self.incumbent_snapshot, source_dir=Path("."), destination=root)
             path = root / "environment/app/KNOWLEDGE.md"
+            contents = text.encode("utf-8")
+            if append and path.is_file():
+                # Preserve the existing bytes and separate Markdown blocks by a blank line.
+                prior = path.read_bytes()
+                if prior:
+                    trailing = len(prior) - len(prior.rstrip(b"\n"))
+                    separator = b"\n" * max(0, 2 - trailing)
+                    contents = prior + separator + contents.lstrip(b"\r\n")
             files.remove(path)
-            path.write_bytes(knowledge.encode("utf-8"))
+            path.write_bytes(contents)
             self.incumbent_snapshot = files.pack(root)
 
     # Archived Harbor jobs
