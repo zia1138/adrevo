@@ -1,14 +1,18 @@
-# Consolidate circle-packing knowledge
+# Maintain the circle-packing research notes
 
-Read OBJECTIVE.md for the fixed benchmark requirements. Prepare a self-contained
-KNOWLEDGE.md that an optimizer can use with the current implementation or after
-a restart. Keep the objective and evaluation instructions in OBJECTIVE.md.
+Use a short bullet for each finding that would change how a future
+optimizer approaches the packing. Cite the experiment ID and include the
+measured score or relevant conditions when available.
 
-Reconcile the research notes with the final verified outcomes in history/.
-Record which initializations, contact patterns and numerical methods helped,
-along with any feasibility or reproducibility problems. Cite job IDs for
-important findings. Separate measured scores from local estimates and ideas.
-Treat interrupted trials without verified scores as inconclusive.
+Keep findings about layouts, contact patterns, feasibility, numerical
+stability, solver settings and runtime. When progress stalls, record what
+was tried, what limited it and what would justify another attempt. Keep
+promising unresolved ideas clearly labeled as hypotheses.
 
-Keep the most useful evidence and open questions concise. Write only
-output/KNOWLEDGE.md and leave the current application unchanged.
+When adding new findings, include only discoveries missing from the
+current notes. If evidence contradicts an earlier finding, explain the correction
+and the conditions under which it applies.
+
+When rewriting the complete notes, merge duplicate findings, correct
+stale advice and replace resolved hypotheses with the evidence. Keep the
+notes useful for someone starting a new packing from scratch.

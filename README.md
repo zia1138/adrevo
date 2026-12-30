@@ -1,24 +1,32 @@
 # adrevo <a href="https://zia1138.github.io/adrevo"><img src="docs/adrevo.png" align="right" alt="adrevo" /></a>
 
-**adrevo evolves the code in a [Harbor task](https://docs.harborframework.com/tasks/overview).** You supply a starting program and a way to score it. Harbor runs the agents, builds their environments and verifies their work. adrevo keeps the best valid implementation and uses what the agents learned to guide the next round.
+**Use coding agents to discover new algorithms, improve implementations, generate reinforcement learning curricula, or [optimize anything](https://gepa.dev/blog/2026/02/18/introducing-optimize-anything/) you can verify and score.**
+
+Give adrevo a [Harbor task](https://docs.harborframework.com/tasks/overview) with optional starting code, a **validator** that checks correctness, and a **scorer** that measures success. Coding agents explore competing ideas in parallel, learn from past experiments, and build on verified improvements.
+
+[Harbor](https://www.harborframework.com) sets up environments, runs agents and verifiers, and records trajectories. You can compare [agents and models](https://docs.harborframework.com/agents/pre-integrated-agents) across compute providers and use skills to share discoveries across campaigns.
+
+Each archived experiment is a **replayable task** with its own inputs, instructions, and verifier. Replay tasks to evaluate agents or use them for reinforcement learning.
 
 ## Try circle packing
 
-Can an agent fit 26 circles inside a unit square without overlap and increase the sum of their radii? Run one round (a *race*) with [one planner and one optimizer](examples/circle_packing/config_simple.py).
+Fit 26 circles inside a unit square. The validator rejects overlaps and circles that cross the boundary. The scorer adds up the radii. How high can an agent push that total?
 
-Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with a Cerebras API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
+Run one round (a *race*) with [one planner, four optimizers and one distiller](examples/circle_packing/config_simple.py).
+
+Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with an OpenAI API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
 
 ```bash
 uv sync
-export CEREBRAS_API_KEY="your-key-here"
+export OPENAI_API_KEY="your-key-here"
 uv run adrevo run examples/circle_packing --config config_simple.py --max-races 1
 ```
 
-Open `results_<timestamp>/circle_packing/search.json` to see the score. If the submission was valid, unpack `best.tar.gz` beside it and look at `environment/app/main.py`. Your original files stay untouched. Use `--max-races 3` to watch successive rounds build on the best solution so far.
+The optimizers create `main.py` from scratch. Open `results_<timestamp>/circle_packing/search.json` to see the incumbent and global best scores. If the submission was valid, unpack `global_best.tar.gz` beside it and look at `environment/app/main.py`. Your original files stay untouched. Use `--max-races 3` to watch the global best evolve across rounds.
 
 ## Bring your own Harbor task
 
-One Harbor task serves all three roles. Copy [circle packing](examples/circle_packing/) or follow the [Harbor task layout](https://docs.harborframework.com/tasks/overview). Put your code in `environment/app/` alongside these files.
+One Harbor task serves all three roles. Copy [circle packing](examples/circle_packing/) or follow the [Harbor task layout](https://docs.harborframework.com/tasks/overview). Put any starting code in `environment/app/` alongside these files.
 
 | File | What to put in it |
 | --- | --- |
@@ -27,7 +35,7 @@ One Harbor task serves all three roles. Copy [circle packing](examples/circle_pa
 | [DISTILLER.md](examples/circle_packing/environment/app/DISTILLER.md) | How to turn results from several experiments into useful advice. |
 | [KNOWLEDGE.md](examples/circle_packing/environment/app/KNOWLEDGE.md) | Notes that evolve as agents work. Start empty or omit this file. |
 
-The first three files stay fixed. Each optimizer tries its strategy on a private copy of the code and records findings in `KNOWLEDGE.md`. The optional distillation step combines lessons from successful and unsuccessful attempts.
+The first three files stay fixed. Each optimizer tries its strategy on a private copy and can record findings in `OBSERVATIONS.md`. By default, the distiller reviews the results after each race and appends new findings to `KNOWLEDGE.md`.
 
 1. In [`environment/Dockerfile`](examples/circle_packing/environment/Dockerfile), install tools and dependencies first, then copy `app/` to `/app/`. Docker can reuse expensive layers when only the code changes.
 2. Configure [`task.toml`](examples/circle_packing/task.toml) to collect `/app`. In [`tests/test.sh`](examples/circle_packing/tests/test.sh), write a score like `{"valid": 1, "reward": 2.51}` to `/logs/verifier/reward.json`. Higher rewards win when `valid` is 1.

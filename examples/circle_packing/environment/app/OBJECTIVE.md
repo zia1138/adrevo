@@ -1,46 +1,33 @@
 # Circle packing
 
-## Objective
+Pack 26 non-overlapping circles inside the unit square. Maximize the sum
+of their radii (`combined_score`).
 
-Maximize the sum of the radii of 26 non-overlapping circles inside the unit
-square. A higher `combined_score` is better only when `correct` is true.
+Create or improve `/app/main.py`. Each run must write `circle_packing.json`
+with two arrays in matching order: `centers` contains 26 [x, y] pairs and
+`radii` contains 26 nonnegative radii. Leave `evaluate.py` unchanged.
 
-## Constraints and submission
-
-- Keep each circle entirely inside the square. The distance between any two
-  centers must be at least the sum of their radii.
-- Use finite coordinates and finite, nonnegative radii.
-- Keep the solution in `main.py`. Aim for a runtime under 30 seconds.
-  The program must finish within 2 minutes.
-- Running `main.py` must write `circle_packing.json` with `centers` as 26
-  pairs of coordinates and `radii` as 26 corresponding numbers.
-- The verifier reruns the submitted source. Make results reproducible and
-  leave the best valid implementation in `main.py`.
-- Use fixed random seeds if employing stochastic methods for reproducibility.
-
-## Local evaluation
-
-To measure the baseline or a change, run both commands in the application
-directory. The first generates the packing. The second scores the JSON already
-on disk, so running it alone can report a stale result.
+Run this in `/app` to check each candidate:
 
 ```bash
-uv run python main.py
-uv run python evaluate.py
+uv run python main.py && uv run python evaluate.py && cat results.json
 ```
 
-Inspect `results.json` for `correct`, `combined_score` and any `error`. Keep
-the evaluator unchanged.
+- **Starting from scratch?** Build and evaluate a valid packing first.
+  Use its score as your local baseline and try to improve it before stopping.
+- **Already have main.py?** Evaluate it before editing and use its valid
+  score as your fixed baseline. If it fails, establish a valid packing first.
 
-## Limit Experiment Time
+Favor global stochastic exploration with local refinement. Try multiple
+seeded random starts, then refine the centers and radii of promising layouts.
 
-To ensure an experiment ends within a reasonable time frame, kill the run if it exceeds
-45 seconds.
+1. Rewrite `main.py` to try a new idea. Keep experiments short.
+2. Run the command again. Check `correct` and `combined_score`. Record
+   useful findings in `OBSERVATIONS.md` as you go.
+3. Stop when a valid packing reproducibly beats your local baseline.
+   Rerun to confirm. Otherwise keep experimenting and retain the strongest
+   valid implementation you have found if time runs short.
 
-## Stopping criterion
-
-Before editing `main.py`, run both evaluation commands and record the starting
-`combined_score` from `results.json`. Keep this baseline fixed for the trial.
-After each change, rerun both commands. As soon as `correct` is true and
-`combined_score` strictly exceeds the baseline, leave that version in
-`main.py` and stop. Do not run further experiments.
+Do not exploit numerical tolerances. Avoid overlaps and boundary violations
+even when the evaluator would accept them. Ignore gains from floating-point
+noise. Ensure `main.py` finishes within 120 seconds.

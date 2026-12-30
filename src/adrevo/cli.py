@@ -226,7 +226,7 @@ def run(
     with _ray_session(ray_address, ray_debug):
         typer.echo(f"Archive: {settings.archive}")
         result = search(settings, verbose=verbose)
-        if result.best_id is not None:
-            typer.echo(f"Best reward: {result.best_score} at {result.root / 'best.tar.gz'}")
+        if result.global_best_id is not None:
+            typer.echo(f"Global best score: {result.global_best_score} at {result.root / 'global_best.tar.gz'}")
         else:
             typer.echo("No valid candidate.")

@@ -63,13 +63,32 @@ def validate_task(root: Path) -> None:
         if instruction.is_symlink() or not instruction.is_file() or not instruction.read_text().strip():
             raise ValueError(f"Provide a nonempty instruction file at {instruction}")
 
-    # Optimizers can create the first knowledge file during the search.
+    # The distiller can create the first knowledge file during the search.
     knowledge = app / "KNOWLEDGE.md"
     if knowledge.is_symlink() or (knowledge.exists() and not knowledge.is_file()):
         raise ValueError(f"Expected an optional regular file at {knowledge}")
 
     # Promotion requires Harbor to collect the /app application.
-    path = root / "task.toml"
+    app_excludes(root / "task.toml")
+
+
+def app_excludes(path: Path) -> list[str]:
+    """Read task.toml and return the main service's /app artifact exclude patterns.
+
+    For example, given this entry in task.toml:
+
+        [[artifacts]]
+        source = "/app"
+        exclude = [".venv", "__pycache__", "results.json"]
+
+    Return [".venv", "__pycache__", "results.json"], or [] if exclude is omitted.
+    Raise ValueError if /app is missing or maps somewhere other than artifacts/app.
+
+    validate_task() checks the mapping at startup. When building history,
+    write_changes() applies the patterns to both copies so files Harbor
+    skipped during collection do not appear as deletions in CHANGES.diff.
+    This function only reads configuration and does no filtering itself.
+    """
     config = TaskConfig.model_validate_toml(path.read_text())
     for artifact in harbor_artifacts.normalize_artifact_entries(config.artifacts):
         if harbor_artifacts.effective_artifact_service(artifact) != MAIN_SERVICE_NAME:
@@ -77,12 +96,12 @@ def validate_task(root: Path) -> None:
         if artifact.source.rstrip("/") == "/app":
             if artifact.destination not in (None, "app"):
                 raise ValueError(f"{path} must collect /app at artifacts/app")
-            return
+            return artifact.exclude
     raise ValueError(f'{path} must declare [[artifacts]] with source = "/app"')
 
 
 def validate_job(job_yaml_path: Path) -> None:
-    """All roles run the supplied job verbatim from the extracted task root."""
+    """Validate each supplied role job for execution from the extracted task root."""
     job_yaml = job_yaml_path.read_bytes()
     job = JobConfig.model_validate(_parse_job_yaml(job_yaml, str(job_yaml_path)))
     if job.verifier.disable or job.install_only or job.source_jobs:

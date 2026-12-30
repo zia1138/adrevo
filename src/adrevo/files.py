@@ -28,6 +28,8 @@ from adrevo.records import JobMetadata
 KNOWLEDGE_PATHS = ("KNOWLEDGE.md",)
 # All roles share the same project instructions throughout the search.
 INSTRUCTION_PATHS = ("OBJECTIVE.md", "PLANNER.md", "DISTILLER.md")
+# Per-job evidence stays in the archive, outside snapshots and implementation diffs.
+TRANSIENT_PATHS = ("OBSERVATIONS.md", "history", "output")
 # Every archived job stores its driver record at the root.
 JOB_METADATA = "adrevo_metadata.json"
 

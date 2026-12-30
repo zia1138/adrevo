@@ -86,6 +86,7 @@ def run_planner(
         build_planner(
             root, snapshot, history_tar, job_yaml,
             job_names=job_names, parent_score=metadata.get("parent_score"),
+            global_best_score=metadata.get("global_best_score"),
             accepted=accepted, attempt=metadata["attempt"],
         )
 
@@ -100,10 +101,10 @@ def run_planner(
 
 def build_planner(
     root: Path, snapshot: bytes, history_tar: bytes, job_yaml: bytes, *,
-    job_names: list[str], parent_score: float | None,
+    job_names: list[str], parent_score: float | None, global_best_score: float | None,
     accepted: dict[int, str], attempt: int,
 ) -> None:
-    """Build the planner job from the incumbent and the previous race's notes.
+    """Build the planner job from the incumbent and the previous race's evidence.
 
     The first copy restores the task at root/. The second places each job
     folder from the history tarball directly under environment/app/history/.
@@ -111,7 +112,8 @@ def build_planner(
         Before Harbor, under root/environment/app/
             OBJECTIVE.md, PLANNER.md           fixed instructions
             KNOWLEDGE.md                       prior findings, if present
-            history/<job-id>/KNOWLEDGE.md      prior results, if any
+            history/<job-id>/EXPERIMENTS.md      strategy, optional observations and outcome
+            history/<job-id>/CHANGES.diff      final code changes, when available
             output/                            accepted files, empty on first attempt
 
         After Harbor, under root/jobs/<job>/<trial>/artifacts/app/
@@ -135,20 +137,39 @@ def build_planner(
         f"The verified starting score is {parent_score}."
         if parent_score is not None else "There is no verified starting score yet."
     )
+    if global_best_score is not None:
+        target += (
+            f" The global best score is {global_best_score}, the highest verified score"
+            " across all previous experiments. Use it as a benchmark and aim to surpass it."
+        )
     assignments = "\n".join(f"- Worker {slot}: {name}" for slot, name in enumerate(job_names))
-    instruction = f"""You are the planner. Follow /app/PLANNER.md.
+    instruction = f"""You are the planner. Choose one distinct experiment per worker.
+Follow /app/PLANNER.md for how to choose and describe each strategy.
 
-Read /app/OBJECTIVE.md for the goal and constraints.
-Its implementation and evaluation instructions apply to optimizers only.
-Inspect the implementation, /app/KNOWLEDGE.md if present, and any prior
-race results in /app/history/. Treat these inputs as read-only evidence.
-Do not implement changes or run the evaluator. {target}
+Read /app/OBJECTIVE.md for the goal and constraints. Inspect any existing
+implementation and /app/KNOWLEDGE.md if present. If there is no implementation,
+propose approaches for building one from scratch. {target}
 
-Plan {len(job_names)} complementary strategies for these optimizer slots:
+Read EXPERIMENTS.md in each /app/history/ subdirectory. Compare the assigned
+strategy and any observations with the final edits in CHANGES.diff when available.
+If observations are missing, use the diff and outcome as evidence. The assigned
+strategy alone cannot establish what the optimizer tried.
+Use the independent outcome to identify promising directions and avoid repeating
+unsuccessful approaches. Diffs may be truncated and omit reverted work.
+An interruption without a verified score leaves the hypothesis open.
+
+## Workers
+
 {assignments}
 
-Write a Markdown strategy to /app/output/<worker_id>.md for each worker
-without one, using IDs 0 through {len(job_names) - 1}. Each worker sees only its own strategy.
+## Output
+
+Write one nonempty Markdown strategy to /app/output/<worker_id>.md for each
+worker without a strategy, using IDs 0 through {len(job_names) - 1}. Each worker
+sees only its own strategy. Make each one self-contained and give every worker
+a different hypothesis or technique, even when workers use the same model.
+
+Treat the application and history as read-only. Do not run the evaluator.
 """
     if attempt > 1:
         present = [f"{slot}.md" for slot in sorted(accepted)]
@@ -161,11 +182,14 @@ The previous portfolio was incomplete. In /app/output/:
 - Missing or blank: {", ".join(missing)}
 
 Read and preserve all accepted files. Write only the missing or blank files,
-choosing strategies that complement the existing ones.
+giving each a distinct approach that differs from every accepted strategy
+and every other new strategy.
 """
     instruction += f"""
 Before finishing, check that /app/output/ contains all {len(job_names)} required
 numbered Markdown files and that each contains a nonblank strategy.
+Compare the core ideas across all files. Revise any new strategy that duplicates
+another experiment, even if the wording or random seed differs.
 """
     (root / "instruction.md").write_text(instruction)
 

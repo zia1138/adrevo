@@ -5,7 +5,7 @@ For optimizers, follow a submission through four checks:
     Verified   Harbor reported usable verifier rewards, even for a rejection.
     Valid      The benchmark reported valid=1.
     Scored     A valid submission has a finite reward and a collected app.
-    Improved   The winning score beats the incumbent or sets the first baseline.
+    Improved   The winning score beats the incumbent or establishes the first verified score.
 
 A race winner can tie or fall below the incumbent. After a restart, an
 improvement can still fall below the global best.
@@ -55,6 +55,7 @@ class JobMetadata(TypedDict):
     tier: NotRequired[str]  # Name of the worker group selected for this race.
     parent_id: NotRequired[str | None]  # Incumbent's adrevo job ID, or None on a fresh start.
     parent_score: NotRequired[float | None]  # Score to beat, or None without a scored parent.
+    global_best_score: NotRequired[float | None]  # Run-wide reference when planning or optimizing.
     # Planner and distiller attempts each get a job ID. An optimizer slot
     # keeps one ID and reports only the final attempt from its Ray worker.
     attempt: int  # One-based Harbor attempt for this assignment.
@@ -108,8 +109,8 @@ class RaceSummary(TypedDict):
     # Every completed race takes either the progress action or a stagnation step.
     trigger: NotRequired[Literal["progress", "stagnation"]]
     stagnation_step: NotRequired[int]  # One-based position in the tier's on_stagnation sequence.
-    # Destination tier, distillation scope and whether to restore starter code.
+    # Destination tier, distillation scope and whether to restore starter files.
     transition: NotRequired[dict[str, str | bool]]
 
-    # distill() adds its job ID only after installing validated KNOWLEDGE.md.
+    # distill() records a validated result, including an explicit no-change result.
     distillation_id: NotRequired[str]

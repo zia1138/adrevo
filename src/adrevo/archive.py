@@ -1,7 +1,7 @@
 """Durable layout on the driver filesystem.
 
     initial.tar.gz                 starter input snapshot
-    best.tar.gz                    input snapshot with the best verified /app
+    global_best.tar.gz             highest-scoring verified application snapshot
     search.json                    race outcomes and current global best
     jobs/000001-planner.tar.gz
     jobs/000002-optimizer.tar.gz
@@ -9,8 +9,8 @@
 
 Snapshots supply inputs for future work. Each tarball in jobs/ preserves a
 single Harbor invocation for inspection and replay, including instruction.md,
-job.yaml, adrevo_metadata.json and any native jobs/ output. The best field
-in search.json links best.tar.gz to its source job.
+job.yaml, adrevo_metadata.json and any native jobs/ output. The global_best field
+in search.json links global_best.tar.gz to its source job.
 """
 
 from collections.abc import Iterable
@@ -26,8 +26,8 @@ from adrevo.records import JobKind, JobMetadata, RaceSummary
 
 def _clear_job_files(app: Path) -> None:
     """Keep transient evidence and deliverables out of every reusable snapshot."""
-    files.remove(app / "history")
-    files.remove(app / "output")
+    for name in files.TRANSIENT_PATHS:
+        files.remove(app / name)
 
 
 def write_bytes(path: Path, data: bytes) -> None:
@@ -47,8 +47,9 @@ class Archive:
 
         Operation               Code        Knowledge          Score
         Initialization          Starter     Starter            Unscored
-        promote                 Winner      Winner or prior    Winner
-        replace_knowledge       Unchanged   Distilled          Unchanged
+        promote                 Winner      Unchanged          Winner
+        append_knowledge        Unchanged   Prior + findings   Unchanged
+        replace_knowledge       Unchanged   Consolidated       Unchanged
         reset_implementation    Starter     Latest             Unscored
 
     Only promote can update the global best. Saving a job records evidence
@@ -65,7 +66,7 @@ class Archive:
             rewards = archive.job_history[winner_id].get("rewards")
 
     The driver keeps the starter and incumbent snapshots in memory. The
-    global best lives on disk in best.tar.gz and best_id identifies its job.
+    global best lives on disk in global_best.tar.gz and global_best_id identifies its job.
     Complete jobs, including distillations, stay in jobs/ on disk.
     """
 
@@ -85,7 +86,7 @@ class Archive:
 
         # Keys into job_history for the active jobs.
         self.incumbent_id: str | None = None  # Job that scored the active code, if any.
-        self.best_id: str | None = None  # Source job for best.tar.gz.
+        self.global_best_id: str | None = None  # Source job for global_best.tar.gz.
 
     @property
     def next_race_number(self) -> int:
@@ -98,9 +99,9 @@ class Archive:
         return self.job_history[self.incumbent_id]["score"] if self.incumbent_id else None
 
     @property
-    def best_score(self) -> float | None:
+    def global_best_score(self) -> float | None:
         """Highest verified score in the run, or None before the first valid job."""
-        return self.job_history[self.best_id]["score"] if self.best_id else None
+        return self.job_history[self.global_best_id]["score"] if self.global_best_id else None
 
     # Reusable task snapshots
 
@@ -112,7 +113,7 @@ class Archive:
 
             task.toml
             environment/Dockerfile
-            environment/app/       starter files, excluding history/ and output/
+            environment/app/       starter files without transient job files
             tests/                 original benchmark verifier
             solution/              when present
 
@@ -141,8 +142,8 @@ class Archive:
             Winning job    jobs/<job>/<trial>/artifacts/app/main.py
             New snapshot   environment/app/main.py
 
-        The winning job's own environment/app/main.py is its starting version.
-        Both versions remain in the archived job.
+        The archived job retains its original inputs, which may have no main.py
+        when the optimizer created the implementation from scratch.
         """
         metadata = self.job_history[job_id]
         score = metadata["score"]
@@ -153,9 +154,11 @@ class Archive:
         with files.temp_dir(prefix="adrevo-promote-") as root:
             files.copy(source=self.incumbent_snapshot, source_dir=Path("."), destination=root)
             app = root / "environment/app"
-            instructions = {name: (app / name).read_bytes() for name in files.INSTRUCTION_PATHS}
-            knowledge = app / "KNOWLEDGE.md"
-            previous_knowledge = knowledge.read_bytes() if knowledge.is_file() else None
+            # Promotion selects code. Only distillation can change accumulated knowledge.
+            preserved = (*files.INSTRUCTION_PATHS, *files.KNOWLEDGE_PATHS)
+            prior = {
+                name: (app / name).read_bytes() for name in preserved if (app / name).is_file()
+            }
 
             # Replace the whole app so files deleted by the optimizer stay deleted.
             files.remove(app)
@@ -168,28 +171,22 @@ class Archive:
             if not any(app.iterdir()):
                 raise ValueError(f"Missing /app artifacts in {metadata['id']}")
 
-            # Keep project instructions fixed even if the optimizer changed them.
-            for name, contents in instructions.items():
+            # Restore the exact inputs, including the absence of optional knowledge.
+            for name in preserved:
                 files.remove(app / name)
-                (app / name).write_bytes(contents)
-
-            # A fresh task may have no knowledge yet. A missing or blank submission
-            # should never discard findings accumulated in earlier races.
-            if not knowledge.is_file() or not knowledge.read_text(errors="ignore").strip():
-                files.remove(knowledge)
-                if previous_knowledge is not None:
-                    knowledge.write_bytes(previous_knowledge)
+                if name in prior:
+                    (app / name).write_bytes(prior[name])
             self.incumbent_snapshot = files.pack(root)
 
         self.incumbent_id = job_id
-        best_score = self.best_score
-        if best_score is None or score > best_score:
-            write_bytes(self.root / "best.tar.gz", self.incumbent_snapshot)
-            self.best_id = job_id
-            logger.info("{} | saved new global best {} to best.tar.gz", job_id, score)
+        global_best_score = self.global_best_score
+        if global_best_score is None or score > global_best_score:
+            write_bytes(self.root / "global_best.tar.gz", self.incumbent_snapshot)
+            self.global_best_id = job_id
+            logger.info("{} | saved new global best {} to global_best.tar.gz", job_id, score)
 
     def reset_implementation(self) -> None:
-        """Restore starter code and copy the latest knowledge directly into it.
+        """Restore the original task files and carry forward the latest knowledge.
 
         Both snapshots store knowledge under environment/app/. Clear starter
         notes first so files absent from the incumbent stay absent.
@@ -208,13 +205,29 @@ class Archive:
             self.incumbent_snapshot = files.pack(root)
         self.incumbent_id = None
 
+    def append_knowledge(self, findings: str) -> None:
+        """Keep all prior notes and append the latest race's findings once."""
+        self._write_knowledge(findings, append=True)
+
     def replace_knowledge(self, knowledge: str) -> None:
-        """Install validated distiller output while retaining the scored code."""
+        """Install a complete document distilled from all completed races."""
+        self._write_knowledge(knowledge, append=False)
+
+    def _write_knowledge(self, text: str, *, append: bool) -> None:
+        """Update only the next race's notes, leaving scores and archived jobs intact."""
         with files.temp_dir(prefix="adrevo-knowledge-") as root:
             files.copy(source=self.incumbent_snapshot, source_dir=Path("."), destination=root)
             path = root / "environment/app/KNOWLEDGE.md"
+            contents = text.encode("utf-8")
+            if append and path.is_file():
+                # Preserve the existing bytes and separate Markdown blocks by a blank line.
+                prior = path.read_bytes()
+                if prior:
+                    trailing = len(prior) - len(prior.rstrip(b"\n"))
+                    separator = b"\n" * max(0, 2 - trailing)
+                    contents = prior + separator + contents.lstrip(b"\r\n")
             files.remove(path)
-            path.write_bytes(knowledge.encode("utf-8"))
+            path.write_bytes(contents)
             self.incumbent_snapshot = files.pack(root)
 
     # Archived Harbor jobs
@@ -230,7 +243,7 @@ class Archive:
         discovers those paths and the trial UUID only after running Harbor.
         save_job() registers the completed record returned by the worker.
 
-        Each planner and its optimizers share a race number and scored parent.
+        Each planner and its optimizers share the same starting and global best scores.
         Only optimizers have a worker slot. Distillation runs after the race
         is recorded and identifies the races in its history explicitly.
         """
@@ -246,6 +259,7 @@ class Archive:
             record["race"] = self.next_race_number
             record["parent_id"] = self.incumbent_id
             record["parent_score"] = self.incumbent_score
+            record["global_best_score"] = self.global_best_score
         return record
 
     def job_path(self, job_id: str) -> Path:
@@ -293,11 +307,14 @@ class Archive:
     def save_summary(self) -> None:
         """Write search.json with race summaries and optional job IDs.
 
-        best identifies the highest scoring optimization across all tiers.
+        global_best identifies the highest-scoring job across all tiers and restarts.
+        incumbent identifies the current implementation and clears on restart.
         Each race that triggered distillation records its distillation_id.
         """
         files.write_json(self.root / "search.json", {
-            "best": self.best_id, "best_score": self.best_score,
+            "global_best": self.global_best_id,
+            "global_best_score": self.global_best_score,
             "incumbent": self.incumbent_id,
+            "incumbent_score": self.incumbent_score,
             "races": self.race_history,
         })
