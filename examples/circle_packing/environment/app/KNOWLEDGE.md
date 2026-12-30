@@ -13,3 +13,4 @@ unit square. Use this as a reference when interpreting results.
 6. Adjusting the pattern to place larger circles at the center and smaller at the edges
 7. The math literature suggests special arrangements for specific values of n
 8. You can use the scipy optimize package (e.g. LP or SLSQP) to optimize the radii given center locations and constraints
+9. Combines global stochastic exploration (for example, simulated annealing, evolutionary search, or basin hopping) with local refinement across multiple random restarts. 

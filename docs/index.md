@@ -164,7 +164,7 @@ Tier(
 Here the first miss distills the latest race and stays in `explore`. A second consecutive miss distills that race and moves to `develop`. Ties, lower scores and races without a valid submission all count as misses.
 
 - **Progress** means a strictly better incumbent or the first valid result after a start or restart. The driver promotes the winning implementation, resets the stagnation count and takes `on_progress`. A tier can return to cheaper workers when progress resumes.
-- **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress or a tier change resets the count. To wait one race before intervening, use a transition to the same tier with `distill="none"` first.
+- **Stagnation** advances one step in `on_stagnation` per miss. The final action repeats until progress, a restart or a tier change resets the count. To wait one race before intervening, use a transition to the same tier with `distill="none"` first.
 - **Distillation** follows selection. Use `distill="race"` to append findings from the latest race or `distill="history"` to rewrite the notes using all completed races across tiers and restarts. The default is `"race"`. Use `"none"` to skip distillation. It can run on either progress or stagnation.
 - **Restart** restores the starter files and clears the incumbent score. It carries the current knowledge into the starter application. For example, `Transition("explore", distill="history", restart=True)` consolidates knowledge before restarting in `explore`.
 
