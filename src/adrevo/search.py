@@ -1,7 +1,7 @@
 """Run a tiered search over reusable Harbor task snapshots.
 
 The driver keeps the starter task (initial_snapshot) and the next race's
-inputs (incumbent_snapshot) in memory. best.tar.gz preserves the highest
+inputs (incumbent_snapshot) in memory. global_best.tar.gz preserves the highest
 scoring implementation across all tiers and restarts.
 
 Each race starts with a plan and a set of optimizers working from the
@@ -46,9 +46,9 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         # 1. Plan and optimize from the current incumbent.
         number = archive.next_race_number
         logger.info(
-            "Race {}/{} | tier {} | incumbent {} | score {} | global best {}",
+            "Race {}/{} | tier {} | incumbent {} | incumbent score {} | global best score {}",
             number, config.max_races, tier.name, archive.incumbent_id or "starter",
-            archive.incumbent_score, archive.best_score,
+            archive.incumbent_score, archive.global_best_score,
         )
         result = race(archive, tier)
 
@@ -73,13 +73,13 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         archive.race_history.append(result)
         archive.save_summary()
         logger.info(
-            "Race {} | {} | winner {} | score {} | best {} | consecutive misses {} | "
+            "Race {} | {} | winner {} | winner score {} | global best score {} | consecutive misses {} | "
             "tier {} -> {} | distill {} | restart {}",
             number, result["trigger"], result["winner"] or "none", result["score"],
-            archive.best_score, stagnation, tier.name, action.tier, action.distill, action.restart,
+            archive.global_best_score, stagnation, tier.name, action.tier, action.distill, action.restart,
         )
 
-        # 4. Distill before a restart so the starter code inherits the latest knowledge.
+        # 4. Distill before a restart so the starter files inherit the latest knowledge.
         if action.distill != "none":
             distill(archive, action.distill)
         if action.restart:
@@ -95,7 +95,7 @@ def search(config: AdrevoConfig, *, verbose: bool = False) -> Archive:
         tier = tiers[action.tier]
 
     logger.info(
-        "Search complete | races {} | best job {} | score {}",
-        len(archive.race_history), archive.best_id, archive.best_score,
+        "Search complete | races {} | global best job {} | global best score {}",
+        len(archive.race_history), archive.global_best_id, archive.global_best_score,
     )
     return archive

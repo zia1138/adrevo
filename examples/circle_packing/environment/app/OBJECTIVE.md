@@ -1,26 +1,33 @@
 # Circle packing
 
-Beat the starting `combined_score`. Pack 26 non-overlapping circles inside
-the unit square and maximize the sum of their radii.
+Pack 26 non-overlapping circles inside the unit square. Maximize the sum
+of their radii (`combined_score`).
 
-Run this in `/app` now. Record `combined_score` as your fixed baseline.
+Create or improve `/app/main.py`. Each run must write `circle_packing.json`
+with two arrays in matching order: `centers` contains 26 [x, y] pairs and
+`radii` contains 26 nonnegative radii. Leave `evaluate.py` unchanged.
+
+Run this in `/app` to check each candidate:
 
 ```bash
 uv run python main.py && uv run python evaluate.py && cat results.json
 ```
 
-Favor global stochastic exploration with local refinement. Use multiple
-seeded random restarts to explore different layouts. Refine the centers and
-radii of promising candidates and keep the best feasible packing. Avoid exploiting 
-numerical tolerances or floating-point noise.
+- **Starting from scratch?** Build and evaluate a valid packing first.
+  Use its score as your local baseline and try to improve it before stopping.
+- **Already have main.py?** Evaluate it before editing and use its valid
+  score as your fixed baseline. If it fails, establish a valid packing first.
 
-1. **Rewrite `main.py`** to try a new idea. Leave `evaluate.py` unchanged.
-2. **Run the command again.** Check `correct` and `combined_score`. Record
+Favor global stochastic exploration with local refinement. Try multiple
+seeded random starts, then refine the centers and radii of promising layouts.
+
+1. Rewrite `main.py` to try a new idea. Keep experiments short.
+2. Run the command again. Check `correct` and `combined_score`. Record
    useful findings in `OBSERVATIONS.md` as you go.
-3. **Stop only when a valid packing beats the baseline reproducibly.**
-   Rerun the command to confirm the gain. Otherwise return to step 1.
+3. Stop when a valid packing reproducibly beats your local baseline.
+   Rerun to confirm. Otherwise keep experimenting and retain the strongest
+   valid implementation you have found if time runs short.
 
-Do not exploit numerical tolerances. Keep circles inside the square and
-free of overlaps even when the evaluator would accept a tiny violation.
-Ignore gains from rounding or floating-point noise. Keep experiments short
-and ensure `main.py` finishes within 120 seconds.
+Do not exploit numerical tolerances. Avoid overlaps and boundary violations
+even when the evaluator would accept them. Ignore gains from floating-point
+noise. Ensure `main.py` finishes within 120 seconds.

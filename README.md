@@ -2,17 +2,17 @@
 
 **Use coding agents to discover new algorithms, improve implementations, generate reinforcement learning curricula, or [optimize anything](https://gepa.dev/blog/2026/02/18/introducing-optimize-anything/) you can verify and score.**
 
-Give adrevo a [Harbor task](https://docs.harborframework.com/tasks/overview) with starting code, a **validator** that checks correctness, and a **scorer** that measures success. Coding agents explore competing ideas in parallel, learn from past experiments, and build on the best valid solutions.
+Give adrevo a [Harbor task](https://docs.harborframework.com/tasks/overview) with optional starting code, a **validator** that checks correctness, and a **scorer** that measures success. Coding agents explore competing ideas in parallel, learn from past experiments, and build on verified improvements.
 
 [Harbor](https://www.harborframework.com) sets up environments, runs agents and verifiers, and records trajectories. You can compare [agents and models](https://docs.harborframework.com/agents/pre-integrated-agents) across compute providers and use skills to share discoveries across campaigns.
 
-Each archived experiment is a **replayable task** with its own starting code, instructions, and verifier. Replay tasks to evaluate agents or use them for reinforcement learning. 
+Each archived experiment is a **replayable task** with its own inputs, instructions, and verifier. Replay tasks to evaluate agents or use them for reinforcement learning.
 
 ## Try circle packing
 
 Fit 26 circles inside a unit square. The validator rejects overlaps and circles that cross the boundary. The scorer adds up the radii. How high can an agent push that total?
 
-Run one round (a *race*) with [one planner, two optimizers and one distiller](examples/circle_packing/config_simple.py).
+Run one round (a *race*) with [one planner, four optimizers and one distiller](examples/circle_packing/config_simple.py).
 
 Install Python 3.13+, [uv](https://docs.astral.sh/uv/) and Docker. Start Docker, then run from the repository root with an OpenAI API key for the [Pi agent](examples/circle_packing/job.yaml). Model usage may incur charges.
 
@@ -22,11 +22,11 @@ export OPENAI_API_KEY="your-key-here"
 uv run adrevo run examples/circle_packing --config config_simple.py --max-races 1
 ```
 
-Open `results_<timestamp>/circle_packing/search.json` to see the score. If the submission was valid, unpack `best.tar.gz` beside it and look at `environment/app/main.py`. Your original files stay untouched. Use `--max-races 3` to watch successive rounds build on the best solution so far.
+The optimizers create `main.py` from scratch. Open `results_<timestamp>/circle_packing/search.json` to see the incumbent and global best scores. If the submission was valid, unpack `global_best.tar.gz` beside it and look at `environment/app/main.py`. Your original files stay untouched. Use `--max-races 3` to watch the global best evolve across rounds.
 
 ## Bring your own Harbor task
 
-One Harbor task serves all three roles. Copy [circle packing](examples/circle_packing/) or follow the [Harbor task layout](https://docs.harborframework.com/tasks/overview). Put your code in `environment/app/` alongside these files.
+One Harbor task serves all three roles. Copy [circle packing](examples/circle_packing/) or follow the [Harbor task layout](https://docs.harborframework.com/tasks/overview). Put any starting code in `environment/app/` alongside these files.
 
 | File | What to put in it |
 | --- | --- |

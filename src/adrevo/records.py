@@ -55,6 +55,7 @@ class JobMetadata(TypedDict):
     tier: NotRequired[str]  # Name of the worker group selected for this race.
     parent_id: NotRequired[str | None]  # Incumbent's adrevo job ID, or None on a fresh start.
     parent_score: NotRequired[float | None]  # Score to beat, or None without a scored parent.
+    global_best_score: NotRequired[float | None]  # Run-wide reference when planning or optimizing.
     # Planner and distiller attempts each get a job ID. An optimizer slot
     # keeps one ID and reports only the final attempt from its Ray worker.
     attempt: int  # One-based Harbor attempt for this assignment.
@@ -108,7 +109,7 @@ class RaceSummary(TypedDict):
     # Every completed race takes either the progress action or a stagnation step.
     trigger: NotRequired[Literal["progress", "stagnation"]]
     stagnation_step: NotRequired[int]  # One-based position in the tier's on_stagnation sequence.
-    # Destination tier, distillation scope and whether to restore starter code.
+    # Destination tier, distillation scope and whether to restore starter files.
     transition: NotRequired[dict[str, str | bool]]
 
     # distill() records a validated result, including an explicit no-change result.

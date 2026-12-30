@@ -162,7 +162,7 @@ def describe_result(job: JobMetadata, incumbent_score: float | None) -> str:
 
 
 def select_winner(jobs: list[JobMetadata]) -> JobMetadata | None:
-    """Choose the best scored job, keeping the earliest submission on a tie.
+    """Choose the highest-scoring job in this race, keeping the earliest submission on a tie.
 
     A race can have a winner even if it failed to improve the incumbent.
     Only the search policy decides whether to promote that winner.

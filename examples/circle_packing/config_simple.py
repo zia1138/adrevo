@@ -23,7 +23,7 @@ def get_adrevo_config() -> AdrevoConfig:
                 grace_seconds=5,
                 on_progress=Transition("simple"),
                 # Try new ideas twice, consolidate all findings on the third
-                # miss, then restart from the starter code with updated notes.
+                # miss, then restart without main.py and keep the updated notes.
                 on_stagnation=(
                     Transition("simple", distill="race"),
                     Transition("simple", distill="race"),

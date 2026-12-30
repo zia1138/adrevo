@@ -2,7 +2,7 @@
 
 The Dockerfile installs environment/app/ at /app in the Harbor container.
 The worker starts from a snapshot with any distilled KNOWLEDGE.md and
-adds the assigned strategy and any verified starting score to the prompt.
+adds the strategy and available incumbent and global best scores to the prompt.
 The race driver in race.py submits workers and selects the winner.
 
 Harbor collects /app and runs the original verifier. Only a nonempty
@@ -47,6 +47,7 @@ def run_optimizer(
             build_optimizer(
                 root, snapshot, job_yaml,
                 strategy=strategy, parent_score=record.get("parent_score"),
+                global_best_score=record.get("global_best_score"),
             )
 
             # 2. Harbor writes root/jobs/. Score the collected app before packaging.
@@ -73,7 +74,7 @@ def run_optimizer(
 
 def build_optimizer(
     root: Path, snapshot: bytes, job_yaml: bytes, *,
-    strategy: str, parent_score: float | None,
+    strategy: str, parent_score: float | None, global_best_score: float | None,
 ) -> None:
     """Build the scored task. The Dockerfile installs environment/app/ at /app.
 
@@ -82,7 +83,7 @@ def build_optimizer(
 
     Worker root/
         job.yaml             job selected by this tier for this slot
-        instruction.md       optimizer role, strategy and starting score
+        instruction.md       optimizer role, strategy and available scores
         task.toml            original benchmark configuration
         environment/
             Dockerfile       original build instructions
@@ -90,7 +91,7 @@ def build_optimizer(
         tests/               original trusted verifier
         solution/            original reference solution, when present
 
-    After Harbor, compare environment/app/main.py with the submitted
+    If present, compare the starting environment/app/main.py with the submitted
     jobs/<job>/<trial>/artifacts/app/main.py. All optimizers retain their
     own collected files. Only promotion copies them into a new snapshot.
     """
@@ -99,10 +100,16 @@ def build_optimizer(
     (root / "job.yaml").write_bytes(job_yaml)
     target = (
         f"The verified starting score is {parent_score}."
-        if parent_score is not None else "There is no verified starting score yet. If no implementation exists, create one."
+        if parent_score is not None else "There is no verified starting score yet."
     )
+    if global_best_score is not None:
+        target += (
+            f" The global best score is {global_best_score}, the highest verified score"
+            " across all previous experiments. Use it as a benchmark and aim to surpass it."
+        )
     (root / "instruction.md").write_text(f"""Read /app/OBJECTIVE.md first. Follow its constraints, evaluation procedure,
-stopping criterion and submission requirements. {target}
+stopping criterion and submission requirements. Create an implementation
+if none exists. {target}
 
 Read /app/KNOWLEDGE.md if present. Use prior findings to guide your work.
 

@@ -86,6 +86,7 @@ def run_planner(
         build_planner(
             root, snapshot, history_tar, job_yaml,
             job_names=job_names, parent_score=metadata.get("parent_score"),
+            global_best_score=metadata.get("global_best_score"),
             accepted=accepted, attempt=metadata["attempt"],
         )
 
@@ -100,7 +101,7 @@ def run_planner(
 
 def build_planner(
     root: Path, snapshot: bytes, history_tar: bytes, job_yaml: bytes, *,
-    job_names: list[str], parent_score: float | None,
+    job_names: list[str], parent_score: float | None, global_best_score: float | None,
     accepted: dict[int, str], attempt: int,
 ) -> None:
     """Build the planner job from the incumbent and the previous race's evidence.
@@ -136,12 +137,18 @@ def build_planner(
         f"The verified starting score is {parent_score}."
         if parent_score is not None else "There is no verified starting score yet."
     )
+    if global_best_score is not None:
+        target += (
+            f" The global best score is {global_best_score}, the highest verified score"
+            " across all previous experiments. Use it as a benchmark and aim to surpass it."
+        )
     assignments = "\n".join(f"- Worker {slot}: {name}" for slot, name in enumerate(job_names))
     instruction = f"""You are the planner. Choose one distinct experiment per worker.
 Follow /app/PLANNER.md for how to choose and describe each strategy.
 
 Read /app/OBJECTIVE.md for the goal and constraints. Inspect any existing
-implementation and /app/KNOWLEDGE.md if present. {target}
+implementation and /app/KNOWLEDGE.md if present. If there is no implementation,
+propose approaches for building one from scratch. {target}
 
 Read EXPERIMENTS.md in each /app/history/ subdirectory. Compare the assigned
 strategy and any observations with the final edits in CHANGES.diff when available.
