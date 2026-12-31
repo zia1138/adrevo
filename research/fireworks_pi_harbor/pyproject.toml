@@ -1,0 +1,17 @@
+[project]
+name = "fireworks_pi_harbor"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Zia Khan", email = "10147518+zia1138@users.noreply.github.com" }
+]
+requires-python = ">=3.13, <3.14"
+dependencies = [
+    "fireworks-training-cookbook==2026.12.7.1",
+    "fireworks-ai==1.2.44",
+    "harbor==0.21.0",
+    "tomli-w>=1.2.0",
+    "typer>=0.29.3",
+]
+
