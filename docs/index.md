@@ -27,13 +27,14 @@ my_task/
 ├── instruction.md          # For standalone Harbor runs
 ├── environment/
 │   ├── Dockerfile
+│   ├── benchmark/
+│   │   └── evaluate.py     # Optional local evaluator
 │   └── app/
 │       ├── OBJECTIVE.md
 │       ├── PLANNER.md
 │       ├── DISTILLER.md
 │       ├── KNOWLEDGE.md    # Optional starting notes
 │       ├── main.py         # Optional starting implementation
-│       ├── evaluate.py     # Optional local evaluator
 │       └── pyproject.toml  # Example dependencies
 ├── tests/
 │   ├── test.sh
@@ -69,12 +70,15 @@ Harbor builds from `environment/`. In the [circle-packing Dockerfile](https://gi
 
 ```dockerfile
 WORKDIR /app
+COPY benchmark/ /benchmark/
 USER agent
 ENV UV_PROJECT_ENVIRONMENT=/home/agent/packing-venv
 COPY --chown=agent:agent app/pyproject.toml /app/
 RUN uv sync
 COPY --chown=agent:agent app/ /app/
 ```
+
+Circle-packing optimizers run `uv run python /benchmark/evaluate.py` from `/app`. The evaluator reads `circle_packing.json` and writes `results.json` there. Keeping the evaluator outside `/app` preserves it across promotions and restarts.
 
 Copy a lockfile with the dependency manifest if your project uses one. An edit to `main.py` or `KNOWLEDGE.md` then leaves the dependency layer reusable on the same builder. A change to the manifest causes Docker to repeat the install. See [Docker's build cache guide](https://docs.docker.com/build/cache/optimize/).
 

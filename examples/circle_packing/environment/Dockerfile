@@ -5,6 +5,9 @@ RUN useradd --create-home --shell /bin/bash agent
 WORKDIR /app
 RUN chown agent:agent /app
 
+# Keep the root-owned local evaluator outside the application collected by Harbor.
+COPY benchmark/ /benchmark/
+
 # Keep the interpreter and virtual environment outside the evolved workspace.
 USER agent
 ENV UV_PROJECT_ENVIRONMENT=/home/agent/packing-venv

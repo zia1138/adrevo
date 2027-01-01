@@ -5,12 +5,12 @@ of their radii (`combined_score`).
 
 Create or improve `/app/main.py`. Each run must write `circle_packing.json`
 with two arrays in matching order: `centers` contains 26 [x, y] pairs and
-`radii` contains 26 nonnegative radii. Leave `evaluate.py` unchanged.
+`radii` contains 26 nonnegative radii. Leave `/benchmark/evaluate.py` unchanged.
 
 Run this in `/app` to check each candidate:
 
 ```bash
-uv run python main.py && uv run python evaluate.py && cat results.json
+uv run python main.py && uv run python /benchmark/evaluate.py && cat results.json
 ```
 
 - **Starting from scratch?** Build and evaluate a valid packing first.
