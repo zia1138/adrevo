@@ -54,7 +54,7 @@ config["versions"] = [version for version in config["versions"] if version["comm
 (plot_input / "chm13-syncmer.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
 PY
 
-uv run --script strobealign-evaluation/src/saeval/plots.py \
+uv run --script read_sim/strobealign-evaluation/src/saeval/plots.py \
     --genome -c "$plot_input/chm13-syncmer.yaml" \
     "$plot_input/chm13-syncmer.csv" "$out/figures"
 

@@ -17,8 +17,8 @@ from uuid import uuid4
 
 import modal
 
-from modal_strobealign_build import WORKSPACE
-from modal_strobealign_dl import DATA_ROOT, image, volume
+from read_sim.build_image import WORKSPACE
+from read_sim.simulate_reads import DATA_ROOT, image, volume
 
 
 app = modal.App("strobealign-mcs-chm13")

@@ -1,23 +1,8 @@
-# strobealign-evaluator
+# Strobealign evaluation on Modal
 
-Code for running https://github.com/NBISweden/strobealign-evaluation on modal.
+Start with [read simulation](read_sim/README.md) to build the image and
+populate the shared `strobealign-data` volume. That directory has its own
+uv environment and includes instructions for checking progress and resuming.
 
-Model is installed in the uv environment. Make sure you've run `modal setup` to make
-sure modal is setup.
-
-```bash
-uv sync
-source .venv/bin/activate
-git clone git@github.com:NBISweden/strobealign-evaluation.git
-python modal_strobealign_build.py  # build docker image with pixi environment pre-installed
-python modal_strobealign_dl.py # run snakemake script to download and simulate reads on modal
-```
-
-You can access a running snakemake process. Find the ta-... container ID for the running strobealign-datasets app. Then attach to it:
-
-```bash
-modal container list
-modal container exec --pty ta-YOUR-CONTAINER-ID /bin/bash
-```
-
-
+The CHM13 benchmark scripts in this directory use the published image and
+prepared inputs. Run them from here with the parent project's uv environment.

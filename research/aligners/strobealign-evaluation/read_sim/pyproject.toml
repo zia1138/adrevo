@@ -1,0 +1,9 @@
+[project]
+name = "strobealign-read-sim"
+version = "0.1.0"
+description = "Prepare simulated read libraries on a persistent Modal volume"
+requires-python = ">=3.13,<3.14"
+dependencies = ["modal==1.7.0"]
+
+[tool.uv.workspace]
+exclude = ["strobealign-evaluation"]
