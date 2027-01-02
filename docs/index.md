@@ -28,7 +28,8 @@ my_task/
 ├── environment/
 │   ├── Dockerfile
 │   ├── benchmark/
-│   │   └── evaluate.py     # Optional local evaluator
+│   │   ├── evaluate.py     # Optional local evaluator
+│   │   └── pyproject.toml  # Local evaluator dependencies
 │   └── app/
 │       ├── OBJECTIVE.md
 │       ├── PLANNER.md
@@ -66,19 +67,28 @@ For circle packing, the objective defines a legal arrangement of circles and the
 
 ### Keep rebuilds fast
 
-Harbor builds from `environment/`. In the [circle-packing Dockerfile](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/Dockerfile), the agent, Python interpreter and dependency cache live outside `/app`. Put expensive installation steps before the files that change each race. The following excerpt assumes the image already has uv, Python and an `agent` user with write access to `/app`.
+Harbor builds from `environment/`. In the [circle-packing Dockerfile](https://github.com/zia1138/adrevo/blob/adrevo-harbor/examples/circle_packing/environment/Dockerfile), the agent, Python interpreter and dependency cache live outside `/app`. Put expensive installation steps before the files that change each race. The following excerpt assumes the image already has uv, Python and an `agent` user with write access to `/app` and `/benchmark`.
 
 ```dockerfile
 WORKDIR /app
-COPY benchmark/ /benchmark/
 USER agent
-ENV UV_PROJECT_ENVIRONMENT=/home/agent/packing-venv
+COPY --chown=agent:agent benchmark/pyproject.toml /benchmark/
+RUN uv sync --project /benchmark --link-mode copy
 COPY --chown=agent:agent app/pyproject.toml /app/
-RUN uv sync
+RUN uv sync --project /app
+USER root
+RUN chown -R root:root /benchmark
+COPY benchmark/ /benchmark/
 COPY --chown=agent:agent app/ /app/
 ```
 
-Circle-packing optimizers run `uv run python /benchmark/evaluate.py` from `/app`. The evaluator reads `circle_packing.json` and writes `results.json` there. Keeping the evaluator outside `/app` preserves it across promotions and restarts.
+The image contains two environments. From `/app`, run the solution with `/app/.venv` and the evaluator with `/benchmark/.venv`:
+
+```bash
+uv run main.py && uv run --project /benchmark --no-sync /benchmark/evaluate.py && cat results.json
+```
+
+`--project` selects the evaluator's dependencies while keeping `/app` as the working directory for both JSON files. `--no-sync` uses the preinstalled environment without updating the root-owned benchmark. The verifier skips the application's `.venv` when copying the submission to scratch space.
 
 Copy a lockfile with the dependency manifest if your project uses one. An edit to `main.py` or `KNOWLEDGE.md` then leaves the dependency layer reusable on the same builder. A change to the manifest causes Docker to repeat the install. See [Docker's build cache guide](https://docs.docker.com/build/cache/optimize/).
 

@@ -10,7 +10,7 @@ with two arrays in matching order: `centers` contains 26 [x, y] pairs and
 Run this in `/app` to check each candidate:
 
 ```bash
-uv run python main.py && uv run python /benchmark/evaluate.py && cat results.json
+uv run main.py && uv run --project /benchmark --no-sync /benchmark/evaluate.py && cat results.json
 ```
 
 - **Starting from scratch?** Build and evaluate a valid packing first.
